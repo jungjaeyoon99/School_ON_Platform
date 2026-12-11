@@ -1514,12 +1514,18 @@
     const me = S().user.uid;
     let index = {};
     let inbox = {};
+    let rulesMissing = false;
     try {
       [index, inbox] = await Promise.all([
-        store.db.get('/ontalk/userRooms/' + me).catch(() => null),
-        store.db.get('/ontalk/invites/' + me).catch(() => null),
+        store.db.get('/ontalk/userRooms/' + me),
+        store.db.get('/ontalk/invites/' + me),
       ]);
-    } catch (e) { /* 아래에서 빈 목록으로 보여 준다 */ }
+    } catch (e) {
+      // 규칙(/ontalk)이 아직 게시되지 않았으면 빈 목록 대신 안내를 보여 준다.
+      if (/permission_denied/i.test(String((e && e.message) || ''))) rulesMissing = true;
+      index = {};
+      inbox = {};
+    }
     const ids = Object.keys(index || {});
     const loaded = await Promise.all(ids.map((id) => store.db.get('/ontalk/rooms/' + id).catch(() => null)));
     const rooms = loaded.map((r, i) => (r ? Object.assign({ id: ids[i] }, r) : null)).filter(Boolean);
@@ -1572,6 +1578,9 @@
         </div>
         <button class="btn btn-primary btn-sm" id="otCreate" type="button" ${!canWrite || restricted ? 'disabled' : ''}>＋ 새 채팅방</button>
       </div>
+      ${rulesMissing ? `<div class="card card-flat" style="border-color:var(--danger)">
+        <strong style="font-size:13.5px">ON톡 보안 규칙이 아직 게시되지 않았습니다</strong>
+        <div class="muted small" style="margin-top:4px">Firebase Console → Realtime Database → 규칙에 최신 <code>database.rules.json</code>을 붙여넣고 <strong>게시</strong>하면 채팅방 목록이 나타납니다.</div></div>` : ''}
       ${restricted ? `<div class="card card-flat" style="border-color:var(--danger)"><strong style="font-size:13.5px">채팅방을 만들거나 수락할 수 없습니다</strong>
         <div class="muted small" style="margin-top:4px">${U.esc(restricted.reason)}</div></div>` : ''}
       ${!canWrite && !restricted ? `<div class="card card-flat"><div class="muted small">관리자가 ON톡 쓰기를 꺼 두었습니다. 읽기만 가능합니다.</div></div>` : ''}

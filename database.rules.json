@@ -420,6 +420,15 @@
           },
           "$other": {
             ".validate": "!newData.exists() || data.val() === newData.val()"
+          },
+          "restoredBy": {
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          },
+          "restoredByRole": {
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+          },
+          "restoredAt": {
+            ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
           }
         }
       }
@@ -464,6 +473,15 @@
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
+        },
+        "restoredBy": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+        },
+        "restoredByRole": {
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+        },
+        "restoredAt": {
+          ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         }
       }
     },

@@ -14,8 +14,8 @@
 | Firebase 프로젝트 | ✅ `school-on-platform` (`firebase-config.js`에 연결됨) |
 | Firebase Auth 이메일/비밀번호 | ✅ 사용 설정 확인됨 |
 | Realtime Database | ✅ 생성됨 (익명 접근 차단 확인) |
-| 보안 규칙 게시 | ⬜ **콘솔에서 `database.rules.json` 게시 필요** |
-| 첫 관리자 지정 | ⬜ 콘솔에서 `roles/{UID} = "admin"` 추가 필요 |
+| 보안 규칙 게시 | ✅ 게시 확인됨 (규칙 변경 시 최신 `database.rules.json` 재게시) |
+| 관리자 지정 | ✅ Console에서 `roles/{UID}` 설정 (앱에서는 변경 불가) |
 | 시간표 API (Render) | ⬜ `server/` 배포 후 `timetableApiUrl` 입력 |
 | Padlet 주소 | ⬜ 관리자 콘솔 → 설정에서 입력 |
 

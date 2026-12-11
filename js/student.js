@@ -291,8 +291,10 @@
       signupWait = null;
 
       renderChrome();
-      await C.fetchIp();
-      C.logAccess(location.pathname).catch(() => {});
+      // IP 조회는 최대 1.5초만 기다리고, 접속 기록은 백그라운드로 남긴다.
+      const ipPromise = C.fetchIp();
+      await Promise.race([ipPromise, new Promise((r) => setTimeout(r, 1500))]);
+      ipPromise.then(() => C.logAccess(location.pathname)).catch(() => {});
 
       const lock = await C.guard();
       if (!sessionStillValid(user)) return;

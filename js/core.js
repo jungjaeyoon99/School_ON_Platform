@@ -213,7 +213,7 @@
   async function fetchIp() {
     try {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 3500);
+      const t = setTimeout(() => ctrl.abort(), 2500);
       const res = await fetch('https://api.ipify.org?format=json', { signal: ctrl.signal, cache: 'no-store' });
       clearTimeout(t);
       const data = await res.json();

@@ -80,10 +80,26 @@
             ${withLogin ? '<a class="btn btn-primary" href="../">학생 포털에서 로그인</a>' : ''}
             <button class="btn btn-ghost" type="button" id="denyRetry">다시 확인</button>
           </div>
+          ${store && store.mode === 'demo' ? `<div class="demo-box" style="text-align:left">
+            <p>🔎 미리보기 모드 — 운영 역할로 바로 둘러보기</p>
+            <div class="demo-roles">
+              <button type="button" class="btn btn-ghost" data-admin-demo="studentcouncil">학생회 · 윤도현</button>
+              <button type="button" class="btn btn-ghost" data-admin-demo="subadmin">부관리자 · 오세린</button>
+              <button type="button" class="btn btn-ghost" data-admin-demo="admin">관리자 · 한지우</button>
+            </div>
+          </div>` : ''}
         </div>
       </div>`;
     const retry = $('#denyRetry');
     if (retry) retry.onclick = () => location.reload();
+    $$('[data-admin-demo]').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { await store.auth.signInAs(btn.dataset.adminDemo); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+        btn.disabled = false;
+      };
+    });
   }
 
   function showShell() {

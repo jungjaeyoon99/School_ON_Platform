@@ -160,10 +160,26 @@
         profile.autoApproved = true;
       }
       let indexOk = false;
+      let autoDowngraded = false;
+      const isPermission = (e) => /permission_denied/i.test(String(e && e.message)) || !!(e && (e.code === 'PERMISSION_DENIED' || e.code === 'auth/permission-denied'));
       try {
         await store.db.set('/studentIds/' + info.studentId, user.uid);
         indexOk = true;
-        await store.db.set('/users/' + user.uid, profile);
+        try {
+          await store.db.set('/users/' + user.uid, profile);
+        } catch (profileErr) {
+          /* 자동 승인 규칙(autoApprove)이 아직 게시되지 않은 경우: 가입을 막지 않고 대기(pending)로 다시 접수한다. */
+          if (profile.autoApproved && isPermission(profileErr)) {
+            profile.status = 'pending';
+            profile.statusUpdatedAt = Date.now();
+            delete profile.approvedAt;
+            delete profile.approvedBy;
+            delete profile.approvedByRole;
+            delete profile.autoApproved;
+            await store.db.set('/users/' + user.uid, profile);
+            autoDowngraded = true;
+          } else throw profileErr;
+        }
         errEl.textContent = '';
       } catch (writeErr) {
         const owner = await store.db.get('/studentIds/' + info.studentId).catch(() => null);
@@ -186,6 +202,9 @@
       } finally {
         btn.disabled = false; btn.textContent = '학번으로 가입하기';
         releaseGate();
+        if (autoDowngraded) {
+          U.toast('자동 승인 설정이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다.', 'error');
+        }
       }
     });
 

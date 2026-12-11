@@ -424,6 +424,7 @@
     const el = $('#homeScreenTime');
     if (!el) return;
     const s = S().screen;
+    if (C.isStaff()) { el.textContent = '⏱️ 이용 제한 없음 (운영진)'; return; }
     const lim = Number(s.limitMin || 0);
     el.textContent = lim
       ? `⏱️ 오늘 ${U.fmtDuration(s.seconds)} / ${lim}분`

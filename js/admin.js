@@ -387,7 +387,7 @@
                 ${t.key === 'chat' ? featureToggle(t.key, 'send', '메시지 보내기', conf) : featureToggle(t.key, 'write', '쓰기', conf)}
               </div>` : ''}
               <label class="switch" title="${adminLock ? '관리자가 끈 탭은 관리자만 켤 수 있습니다.' : ''}">
-                <input type="checkbox" data-tab-toggle="${t.key}" ${enabled ? 'checked' : ''} ${adminLock ? 'disabled' : ''} />
+                <input type="checkbox" data-tab-toggle="${t.key}" aria-label="${U.escAttr(t.label)} 탭 사용" ${enabled ? 'checked' : ''} ${adminLock ? 'disabled' : ''} />
                 <span></span>
               </label>
             </div>`;

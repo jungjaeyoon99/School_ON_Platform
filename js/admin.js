@@ -313,7 +313,7 @@
   }
 
   function noticeRow(n) {
-    const can = C.canModerateAuthor(n.authorRole || 'user');
+    const can = C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid;
     return `<div class="row-item ${n.deleted ? 'is-deleted' : ''}" data-key="${U.esc(n.key)}">
       <div class="grow">
         <div style="font-weight:700;font-size:13.8px">${n.pinned ? '📌 ' : ''}${U.esc(n.title || '')}

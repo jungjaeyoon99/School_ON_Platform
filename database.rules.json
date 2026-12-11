@@ -174,7 +174,7 @@
       ".read": "auth != null",
       ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "tabs": {
-        ".write": false,
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
         "$tab": {
           ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('updatedByRole').val() !== 'admin' && (newData.child('enabled').val() !== true || data.child('disabledByRole').val() !== 'admin')))",
           "features": {

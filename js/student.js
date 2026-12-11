@@ -44,6 +44,7 @@
     const footer = $('#footerMode');
     if (footer) footer.textContent = `Firebase 연결됨 · ${cfg.firebase.projectId || ''}`;
 
+    checkRulesPublished();
     store.auth.onChange(handleAuth);
 
     window.addEventListener('unhandledrejection', (e) => {
@@ -211,9 +212,32 @@
     });
   }
 
+  let rulesWarning = '';
+
+  function renderRulesWarning() {
+    const el = $('#rulesWarning');
+    if (!el) return;
+    el.hidden = !rulesWarning;
+    el.textContent = rulesWarning || '';
+  }
+
+  async function checkRulesPublished() {
+    try {
+      await store.db.get('/studentIds/00000');
+      rulesWarning = '';
+    } catch (err) {
+      if (/permission_denied/i.test(String(err && err.message))) {
+        rulesWarning = '⚠️ Firebase 보안 규칙(database.rules.json)이 아직 게시되지 않았습니다. ' +
+          'Firebase Console → Realtime Database → 규칙에서 게시해야 가입·로그인이 정상 동작합니다.';
+      }
+    }
+    renderRulesWarning();
+  }
+
   function showAuth() {
     $('#authScreen').hidden = false;
     $('#appRoot').hidden = true;
+    renderRulesWarning();
   }
 
   let authBusy = false;
@@ -647,7 +671,7 @@
   function noticeHtml(n, path, opts) {
     records.set(path, n);
     const o = opts || {};
-    const canDel = C.canModerateAuthor(n.authorRole || 'user');
+    const canDel = C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid;
     return `<article class="notice-card ${n.deleted ? 'is-deleted' : ''}">
       <div class="head">
         ${n.pinned ? '<span class="badge badge-accent">📌 고정</span>' : ''}
@@ -1051,7 +1075,7 @@
 
   function chatMessageHtml(m) {
     const mine = m.uid === S().user.uid;
-    const canDel = C.canModerateAuthor(m.role || 'user');
+    const canDel = C.canModerateAuthor(m.role || 'user') || mine;
     const canTimeout = C.canActOn(m.role || 'user', 'timeout') && m.uid !== S().user.uid;
     const canBan = C.canActOn(m.role || 'user', 'ban') && m.uid !== S().user.uid;
     if (m.deleted) {

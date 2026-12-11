@@ -17,6 +17,7 @@
     { key: 'info', label: '정보 공유', icon: '💡', desc: '공부 팁 보드' },
     { key: 'mentor', label: '문제 풀이', icon: '🧩', desc: '멘토&멘티 문제 풀이' },
     { key: 'chat', label: '채팅', icon: '💬', desc: '전학년 채팅방' },
+    { key: 'ontalk', label: 'ON톡', icon: '🗨️', desc: '승인제 메신저' },
     { key: 'suggest', label: '건의함', icon: '📮', desc: '학생회에게 건의' },
     { key: 'reels', label: '릴스', icon: '🎬', desc: '릴스 공유' },
     { key: 'admin', label: '관리자', icon: '🛡️', desc: '관리 콘솔', staffOnly: true },
@@ -574,6 +575,370 @@
     await state.store.db.update('/messages/' + key + '/readBy', { [state.user.uid]: true });
   }
 
+  /* ══ ON톡 (승인제 메신저) ══════════════════════════════════════════════
+     - 방 개설에는 초대받은 사람 전원의 수락과 관리자(또는 허가된 역할) 승인이 필요하다.
+     - 설정·방 데이터는 모두 /ontalk 아래에만 둔다 (기존 노드는 건드리지 않음).
+     - 규칙(database.rules.json)과 같은 계산을 클라이언트에서 미리 해 화면에 사유를 보여 준다. */
+  const ONTALK_MIN_INVITEES = 2;   // 개설자 본인 외에 초대해야 하는 최소 인원 (1:1 방은 1로)
+  const ONTALK_MAX_INVITEES = 20;
+  const ONTALK_STATUS_LABEL = {
+    pending: '승인 대기', active: '운영 중', suspended: '중지됨', declined: '개설 거절', deleted: '삭제됨',
+  };
+  const ONTALK_DEFAULT = {
+    autoApprove: false,
+    roles: { subadmin: false, studentcouncil: false },
+    chatHours: { enabled: false, startMin: 0, endMin: 1440 },
+    lastBulkApprove: null,
+  };
+
+  function ontalkCfg() {
+    if (!isObj(state.ontalk)) state.ontalk = deepMerge(JSON.parse(JSON.stringify(ONTALK_DEFAULT)), null);
+    return state.ontalk;
+  }
+  async function loadOntalkSettings() {
+    let remote = null;
+    try { remote = await state.store.db.get('/ontalk/settings'); } catch (e) { remote = null; }
+    state.ontalk = deepMerge(JSON.parse(JSON.stringify(ONTALK_DEFAULT)), remote || {});
+    return state.ontalk;
+  }
+  function ontalkRole(role) {
+    const roles = ontalkCfg().roles || {};
+    return roles[role] === true;
+  }
+  /* 개설 허가: 관리자 / (부관리자·학생회는 관리자가 토글을 켰을 때만) */
+  function canApproveRooms(roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    if (role === 'subadmin' || role === 'studentcouncil') return ontalkRole(role);
+    return false;
+  }
+  /* 중지·해제: 관리자, (부관리자 토글 켜짐). 삭제는 관리자만. */
+  function canSuspendRooms() { return state.role === 'admin' || (state.role === 'subadmin' && ontalkRole('subadmin')); }
+  function canDeleteRooms() { return state.role === 'admin'; }
+
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function minutesLabel(min) {
+    const m = Number(min);
+    if (!Number.isFinite(m) || m < 0) return '00:00';
+    if (m >= 1440) return '24:00';
+    return `${pad2(Math.floor(m / 60))}:${pad2(Math.floor(m % 60))}`;
+  }
+  function labelToMinutes(text) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(text || '').trim());
+    if (!m) return null;
+    const h = Number(m[1]); const mi = Number(m[2]);
+    if (h === 24 && mi === 0) return 1440;
+    if (h > 23 || mi > 59) return null;
+    return h * 60 + mi;
+  }
+  /* 지금이 채팅 가능 시간인지 — 규칙과 같은 식 (KST, 자정을 넘는 창 지원) */
+  function ontalkMinutes(ts) {
+    const t = Number(ts || Date.now());
+    return Math.floor(((t + 32400000) / 60000) % 1440);
+  }
+  function chatHoursState(now) {
+    const h = ontalkCfg().chatHours || {};
+    const startMin = Number(h.startMin);
+    const endMin = Number(h.endMin);
+    const label = `${minutesLabel(startMin)}–${minutesLabel(endMin)}`;
+    if (h.enabled !== true) return { open: true, enabled: false, startMin, endMin, label };
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin)) return { open: true, enabled: true, startMin, endMin, label };
+    if (startMin === endMin) return { open: true, enabled: true, startMin, endMin, label };  // 같은 시각 = 24시간
+    const m = ontalkMinutes(now);
+    const open = startMin < endMin ? (m >= startMin && m < endMin) : (m >= startMin || m < endMin);
+    return { open, enabled: true, startMin, endMin, label };
+  }
+  /* 방에서 지금 메시지를 보낼 수 없는 이유 (없으면 null) */
+  function roomBlockReason(room, now) {
+    if (!room) return '채팅방을 찾을 수 없습니다.';
+    const st = (room.state && room.state.status) || 'pending';
+    const reason = (room.state && room.state.reason) || '';
+    if (st === 'suspended') return `관리자에 의해 중지되었습니다${reason ? ': ' + reason : ''}`;
+    if (st === 'deleted') return `관리자에 의해 삭제되었습니다${reason ? ': ' + reason : ''}`;
+    if (st === 'declined') return `개설이 거절되었습니다${reason ? ': ' + reason : ''}`;
+    if (st === 'pending') return '아직 개설이 완료되지 않았습니다. (초대 수락·관리자 승인 대기)';
+    const until = Number((room.timeout && room.timeout.until) || 0);
+    if (until > Number(now || Date.now())) {
+      const why = (room.timeout && room.timeout.reason) || '';
+      return `이 채팅방은 ${U.fmtDateTime(until)}까지 타임아웃 상태입니다${why ? ' (' + why + ')' : ''}`;
+    }
+    const hours = chatHoursState(now);
+    if (!hours.open) return `지금은 채팅 가능 시간이 아닙니다 (${hours.label})`;
+    return null;
+  }
+  /* 내 UID/IP 이용 제한 — 없으면 null. 읽지 못하면 제한 없음으로 본다(안전한 기본값). */
+  async function myRoomRestriction() {
+    if (!state.user) return null;
+    const safe = (p) => state.store.db.get(p).catch(() => null);
+    const byUid = await safe('/ontalk/restrictions/uids/' + state.user.uid);
+    if (byUid && byUid.reason) return { kind: 'uid', reason: byUid.reason };
+    if (state.ip && state.ip !== 'unknown') {
+      const byIp = await safe('/ontalk/restrictions/ips/' + ipKey(state.ip));
+      if (byIp && byIp.reason) return { kind: 'ip', reason: byIp.reason };
+    }
+    return null;
+  }
+
+  async function ontalkAudit(type, path, detail) {
+    if (!isStaff()) return;   // 규칙상 감사 기록은 운영진만 쓸 수 있다
+    try {
+      await state.store.db.push('/moderation', {
+        type, path, by: state.user.uid, byRole: state.role, at: Date.now(), detail: detail || null,
+      });
+    } catch (e) { /* 기록 실패가 동작을 막지 않는다 */ }
+  }
+
+  /* ── ON톡 쓰기 동작 (학생 포털·관리자 콘솔 공용) ─────────────────────── */
+  const ontalk = {
+    MIN_INVITEES: ONTALK_MIN_INVITEES,
+    MAX_INVITEES: ONTALK_MAX_INVITEES,
+    STATUS_LABEL: ONTALK_STATUS_LABEL,
+    settings: ontalkCfg,
+    loadSettings: loadOntalkSettings,
+    roleOn: ontalkRole,
+    canApprove: canApproveRooms,
+    canSuspend: canSuspendRooms,
+    canDelete: canDeleteRooms,
+    chatHours: chatHoursState,
+    blockReason: roomBlockReason,
+    myRestriction: myRoomRestriction,
+    minutesLabel,
+    labelToMinutes,
+
+    async createRoom(opts) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      const o = opts || {};
+      const invitees = (o.invitees || []).filter((p) => p && p.uid);
+      if (invitees.length < ONTALK_MIN_INVITEES) {
+        throw new Error(`상대를 ${ONTALK_MIN_INVITEES}명 이상 초대해 주세요.`);
+      }
+      if (invitees.length > ONTALK_MAX_INVITEES) throw new Error(`한 번에 ${ONTALK_MAX_INVITEES}명까지 초대할 수 있습니다.`);
+      const blocked = await myRoomRestriction();
+      if (blocked) throw new Error(`채팅방을 만들거나 수락할 수 없습니다: ${blocked.reason}`);
+      const now = Date.now();
+      const name = String(o.name || '').trim().slice(0, 40) || '새 채팅방';
+      const invites = {};
+      const names = { [state.user.uid]: (state.profile && state.profile.name) || '학생' };
+      invitees.forEach((p) => {
+        invites[p.uid] = { status: 'pending', at: now, byStudentId: p.studentId };
+        if (p.name) names[p.uid] = String(p.name).slice(0, 40);
+      });
+      const record = {
+        name,
+        createdBy: state.user.uid,
+        createdByName: (state.profile && state.profile.name) || '학생',
+        createdByRole: state.role,
+        createdAt: now,
+        createdIpKey: ipKey(state.ip),
+        state: { status: 'pending', reason: '개설 신청', at: now, by: state.user.uid, byRole: state.role },
+        counts: { invites: invitees.length, accepted: 0 },
+        members: { [state.user.uid]: 'owner' },
+        invites,
+        names,
+      };
+      if (ontalkCfg().autoApprove === true) {
+        record.approval = { at: now, by: state.user.uid, byRole: 'auto' };
+      }
+      const roomId = await state.store.db.push('/ontalk/rooms', record);
+      await state.store.db.set('/ontalk/userRooms/' + state.user.uid + '/' + roomId, true);
+      const failed = [];
+      for (let i = 0; i < invitees.length; i++) {
+        const p = invitees[i];
+        try {
+          await state.store.db.set('/ontalk/invites/' + p.uid + '/' + roomId, {
+            roomName: name, fromName: (state.profile && state.profile.name) || '학생', at: now,
+          });
+        } catch (e) { failed.push(p); }
+      }
+      await ontalkAudit('ontalkRoomCreate', 'ontalk/rooms/' + roomId, { name, invites: invitees.length });
+      return { roomId, record, failed };
+    },
+
+    async acceptInvite(roomId) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      const uid = state.user.uid;
+      const room = await state.store.db.get('/ontalk/rooms/' + roomId);
+      if (!room) throw new Error('채팅방을 찾을 수 없습니다.');
+      const inv = (room.invites || {})[uid];
+      if (!inv) throw new Error('초대 기록이 없습니다.');
+      if (inv.status !== 'pending') throw new Error('이미 처리한 초대입니다.');
+      const blocked = await myRoomRestriction();
+      if (blocked) throw new Error(`채팅방을 만들거나 수락할 수 없습니다: ${blocked.reason}`);
+      const now = Date.now();
+      const counts = room.counts || {};
+      const info = myStudentInfo();
+      // counts 를 먼저, 초대 상태를 그 다음에 — 순차 적용·원자적 update 모두에서 규칙이 성립한다.
+      await state.store.db.update('/ontalk/rooms/' + roomId, {
+        counts: { invites: Number(counts.invites || 0), accepted: Number(counts.accepted || 0) + 1 },
+        ['invites/' + uid]: {
+          status: 'accepted', at: now,
+          byStudentId: inv.byStudentId || (info ? info.studentId : ((state.profile && state.profile.studentId) || '')),
+        },
+      });
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/members/' + uid, 'member');
+      if (!(room.names || {})[uid]) {
+        try {
+          await state.store.db.set('/ontalk/rooms/' + roomId + '/names/' + uid,
+            (state.profile && state.profile.name) || '학생');
+        } catch (e) { /* 이름 표시는 실패해도 수락은 유지 */ }
+      }
+      await state.store.db.set('/ontalk/userRooms/' + uid + '/' + roomId, true);
+      try { await state.store.db.remove('/ontalk/invites/' + uid + '/' + roomId); } catch (e) {}
+      return this.openIfReady(roomId);
+    },
+
+    async declineInvite(roomId) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      const uid = state.user.uid;
+      const room = await state.store.db.get('/ontalk/rooms/' + roomId);
+      if (!room) throw new Error('채팅방을 찾을 수 없습니다.');
+      const inv = (room.invites || {})[uid];
+      if (!inv || inv.status !== 'pending') throw new Error('이미 처리한 초대입니다.');
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/invites/' + uid, {
+        status: 'declined', at: Date.now(), byStudentId: inv.byStudentId || '',
+      });
+      try { await state.store.db.remove('/ontalk/invites/' + uid + '/' + roomId); } catch (e) {}
+      return true;
+    },
+
+    /* 승인까지 끝났고 초대가 모두 수락됐으면 방을 연다 (마지막 수락자·승인자가 호출) */
+    async openIfReady(roomId) {
+      const room = await state.store.db.get('/ontalk/rooms/' + roomId);
+      if (!room || !room.state || room.state.status !== 'pending') return room;
+      const c = room.counts || {};
+      const allIn = Number(c.invites) > 0 && Number(c.accepted) === Number(c.invites);
+      if (!room.approval || !allIn) return room;
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/state', {
+        status: 'active', reason: '모든 초대 수락 · 개설 완료', at: Date.now(),
+        by: state.user.uid, byRole: state.role,
+      });
+      return state.store.db.get('/ontalk/rooms/' + roomId);
+    },
+
+    async approveRoom(roomId) {
+      if (!canApproveRooms()) throw new Error('채팅방 개설을 허가할 권한이 없습니다.');
+      const now = Date.now();
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/approval', { at: now, by: state.user.uid, byRole: state.role });
+      await ontalkAudit('ontalkRoomApprove', 'ontalk/rooms/' + roomId, {});
+      return this.openIfReady(roomId);
+    },
+
+    async rejectRoom(roomId, reason) {
+      if (!canApproveRooms()) throw new Error('채팅방 개설을 거절할 권한이 없습니다.');
+      const why = String(reason || '').trim().slice(0, 160) || '사유 없음';
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/state', {
+        status: 'declined', reason: '개설 거절: ' + why, at: Date.now(), by: state.user.uid, byRole: state.role,
+      });
+      await ontalkAudit('ontalkRoomReject', 'ontalk/rooms/' + roomId, { reason: why });
+      return true;
+    },
+
+    async setState(roomId, status, reason) {
+      const why = String(reason || '').trim().slice(0, 190);
+      if (!why) throw new Error('사유를 입력해 주세요.');
+      if (status === 'deleted' && !canDeleteRooms()) throw new Error('채팅방 삭제는 관리자만 할 수 있습니다.');
+      if ((status === 'suspended' || status === 'active') && !canSuspendRooms()) throw new Error('채팅방을 중지하거나 해제할 권한이 없습니다.');
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/state', {
+        status, reason: why, at: Date.now(), by: state.user.uid, byRole: state.role,
+      });
+      const auditType = status === 'deleted' ? 'ontalkRoomDelete' : status === 'suspended' ? 'ontalkRoomSuspend' : 'ontalkRoomResume';
+      await ontalkAudit(auditType, 'ontalk/rooms/' + roomId, { reason: why });
+      return true;
+    },
+
+    async setTimeout(roomId, minutes, reason) {
+      if (!canSuspendRooms()) throw new Error('채팅방 타임아웃을 설정할 권한이 없습니다.');
+      const min = Math.max(0, Math.min(1440, Number(minutes) || 0));
+      const why = String(reason || '').trim().slice(0, 120);
+      if (min > 0 && !why) throw new Error('타임아웃 사유를 입력해 주세요.');
+      const now = Date.now();
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/timeout', {
+        until: min > 0 ? now + min * 60000 : 0, reason: min > 0 ? why : '', at: now,
+        by: state.user.uid, byRole: state.role,
+      });
+      await ontalkAudit('ontalkRoomTimeout', 'ontalk/rooms/' + roomId, { minutes: min, reason: why });
+      return true;
+    },
+
+    async renameRoom(roomId, name) {
+      const clean = String(name || '').trim().slice(0, 40);
+      if (!clean) throw new Error('채팅방 이름을 입력해 주세요.');
+      const now = Date.now();
+      await state.store.db.update('/ontalk/rooms/' + roomId, {
+        name: clean, nameAt: now, nameBy: state.user.uid,
+      });
+      return clean;
+    },
+
+    async leaveRoom(roomId) {
+      const uid = state.user.uid;
+      await state.store.db.remove('/ontalk/rooms/' + roomId + '/members/' + uid);
+      try { await state.store.db.remove('/ontalk/userRooms/' + uid + '/' + roomId); } catch (e) {}
+      return true;
+    },
+
+    async sendMessage(roomId, text) {
+      const clean = String(text || '').trim().slice(0, 500);
+      if (!clean) throw new Error('메시지를 입력해 주세요.');
+      const room = await state.store.db.get('/ontalk/rooms/' + roomId);
+      const why = roomBlockReason(room, Date.now());
+      if (why) throw new Error(why);
+      const blocked = await myRoomRestriction();
+      if (blocked) throw new Error(`채팅방을 만들거나 수락할 수 없습니다: ${blocked.reason}`);
+      const info = myStudentInfo();
+      const now = Date.now();
+      await state.store.db.push('/ontalk/messages/' + roomId, {
+        text: clean, uid: state.user.uid, name: (state.profile && state.profile.name) || '학생',
+        role: state.role, studentId: (state.profile && state.profile.studentId) || '',
+        at: now, deleted: false,
+      });
+      try {
+        await state.store.db.update('/ontalk/rooms/' + roomId, {
+          lastMessageAt: now, messageCount: Number((room && room.messageCount) || 0) + 1,
+        });
+      } catch (e) { /* 카운터 갱신 실패는 전송을 되돌리지 않는다 */ }
+      return true;
+    },
+
+    /* 관리자 강제 개설 — 초대·승인 절차를 건너뛰고 바로 active */
+    async forceCreate(opts) {
+      if (state.role !== 'admin') throw new Error('강제 개설은 관리자만 할 수 있습니다.');
+      const o = opts || {};
+      const members = (o.members || []).filter(Boolean);
+      if (members.length < 2) throw new Error('대화방에 넣을 사람을 2명 이상 골라 주세요.');
+      const now = Date.now();
+      const name = String(o.name || '').trim().slice(0, 40) || '관리자 개설방';
+      const memberMap = {};
+      const names = {};
+      const given = o.names || {};
+      members.forEach((uid) => {
+        memberMap[uid] = 'member';
+        if (given[uid]) names[uid] = String(given[uid]).slice(0, 40);
+      });
+      const record = {
+        name,
+        createdBy: state.user.uid,
+        createdByName: (state.profile && state.profile.name) || '관리자',
+        createdByRole: state.role,
+        createdAt: now,
+        createdIpKey: ipKey(state.ip),
+        createdForce: true,
+        state: { status: 'active', reason: '관리자 강제 개설', at: now, by: state.user.uid, byRole: state.role },
+        counts: { invites: 0, accepted: 0 },
+        members: memberMap,
+        names,
+      };
+      const roomId = await state.store.db.push('/ontalk/rooms', record);
+      const failed = [];
+      for (let i = 0; i < members.length; i++) {
+        try { await state.store.db.set('/ontalk/userRooms/' + members[i] + '/' + roomId, true); }
+        catch (e) { failed.push(members[i]); }
+      }
+      await ontalkAudit('ontalkRoomForceCreate', 'ontalk/rooms/' + roomId, { name, members: members.length });
+      return { roomId, failed };
+    },
+  };
+
   /* ── boot ────────────────────────────────────────────────────────────── */
   function initStore() {
     state.store = SOP.createStore();
@@ -588,6 +953,7 @@
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
     autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers,
+    ontalk, ontalkCfg, loadOntalkSettings, ONTALK_MIN_INVITEES,
     sortBy: U.sortBy,
   };
 })(window);

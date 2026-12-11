@@ -56,6 +56,7 @@
         info: { enabled: true, features: { write: true } },
         mentor: { enabled: true },
         chat: { enabled: true, features: { send: true } },
+        ontalk: { enabled: true, features: { send: true } },
         suggest: { enabled: true },
         reels: { enabled: true, features: { write: true } },
       },

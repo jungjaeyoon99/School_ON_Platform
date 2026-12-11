@@ -563,7 +563,7 @@
         ".write": "auth != null && !data.exists() && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && newData.child('by').val() === auth.uid",
         ".validate": "newData.hasChildren(['type', 'by', 'at'])",
         "type": {
-          ".validate": "(newData.val() === 'signupApprove' || newData.val() === 'signupReject' || newData.val() === 'softDelete' || newData.val() === 'restore' || newData.val() === 'timeout' || newData.val() === 'banUid' || newData.val() === 'banIp' || newData.val() === 'unbanUid' || newData.val() === 'unbanIp' || newData.val() === 'clearTimeout') && (!data.exists() || newData.val() === data.val())"
+          ".validate": "(newData.val() === 'signupApprove' || newData.val() === 'signupReject' || newData.val() === 'softDelete' || newData.val() === 'restore' || newData.val() === 'timeout' || newData.val() === 'banUid' || newData.val() === 'banIp' || newData.val() === 'unbanUid' || newData.val() === 'unbanIp' || newData.val() === 'clearTimeout' || newData.val() === 'ontalkRoomCreate' || newData.val() === 'ontalkRoomApprove' || newData.val() === 'ontalkRoomReject' || newData.val() === 'ontalkRoomSuspend' || newData.val() === 'ontalkRoomResume' || newData.val() === 'ontalkRoomDelete' || newData.val() === 'ontalkRoomTimeout' || newData.val() === 'ontalkRoomForceCreate' || newData.val() === 'ontalkRestrict' || newData.val() === 'ontalkUnrestrict') && (!data.exists() || newData.val() === data.val())"
         },
         "path": {
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 200 && (!data.exists() || newData.val() === data.val())"
@@ -861,6 +861,334 @@
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
+        }
+      }
+    },
+    "ontalk": {
+      "rooms": {
+        ".read": "auth != null && ((root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)))",
+        "$roomId": {
+          ".read": "auth != null && (data.child('members').child(auth.uid).exists() || data.child('invites').child(auth.uid).exists() || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)))",
+          ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && !data.exists() && !root.child('ontalk').child('restrictions').child('uids').child(auth.uid).exists()",
+          ".validate": "!newData.exists() || (data.exists() && ((!newData.hasChildren(['createdBy']) || newData.child('createdBy').val() === data.child('createdBy').val()) && (!newData.hasChildren(['createdAt']) || newData.child('createdAt').val() === data.child('createdAt').val()) && (!newData.hasChildren(['createdForce']) || newData.child('createdForce').val() === data.child('createdForce').val()) && (!newData.hasChildren(['createdByName']) || newData.child('createdByName').val() === data.child('createdByName').val()) && (!newData.hasChildren(['createdByRole']) || newData.child('createdByRole').val() === data.child('createdByRole').val()) && (!newData.hasChildren(['createdIpKey']) || newData.child('createdIpKey').val() === data.child('createdIpKey').val()))) || (!data.exists() && ((newData.hasChildren(['name', 'createdBy', 'createdByName', 'createdByRole', 'createdAt', 'state', 'counts', 'members', 'createdIpKey']) && newData.child('createdBy').val() === auth.uid && newData.child('createdIpKey').isString() && newData.child('createdIpKey').val().length <= 64 && newData.child('counts').child('invites').isNumber() && newData.child('counts').child('accepted').val() === 0 && newData.hasChildren(['invites']) && (!newData.child('createdForce').exists() || newData.child('createdForce').val() === false) && newData.child('counts').child('invites').val() >= 2 && newData.child('counts').child('invites').val() <= 20 && newData.child('state').child('status').val() === 'pending' && (!newData.child('approval').exists() || (root.child('ontalk').child('settings').child('autoApprove').val() === true && newData.child('approval').child('byRole').val() === 'auto'))) || (root.child('roles').child(auth.uid).val() === 'admin' && newData.hasChildren(['name', 'createdBy', 'createdByName', 'createdByRole', 'createdAt', 'state', 'counts', 'members', 'createdIpKey']) && newData.child('createdBy').val() === auth.uid && newData.child('createdIpKey').isString() && newData.child('createdIpKey').val().length <= 64 && newData.child('counts').child('invites').isNumber() && newData.child('counts').child('accepted').val() === 0 && newData.child('createdForce').val() === true && newData.child('counts').child('invites').val() === 0 && newData.child('state').child('status').val() === 'active')))",
+          "name": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active'",
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 40 && (!data.exists() || (root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active'))"
+          },
+          "nameAt": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active'",
+            ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000"
+          },
+          "nameBy": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active'",
+            ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+          },
+          "createdBy": {
+            ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid && (!data.exists() || newData.val() === data.val())"
+          },
+          "createdByName": {
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 40 && (!data.exists() || newData.val() === data.val())"
+          },
+          "createdByRole": {
+            ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user') && (!data.exists() || newData.val() === data.val()) && ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')     || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && (!root.child('roles').child(auth.uid).exists())))"
+          },
+          "createdAt": {
+            ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000 && newData.val() >= now - 3600000 && (!data.exists() || newData.val() === data.val())"
+          },
+          "createdForce": {
+            ".validate": "newData.val() === true && root.child('roles').child(auth.uid).val() === 'admin' && !data.exists()"
+          },
+          "createdIpKey": {
+            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+          },
+          "state": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && newData.exists() && (  (data.child('status').val() === 'pending' && newData.child('status').val() === 'active'    && root.child('ontalk').child('rooms').child($roomId).child('approval').child('at').exists()    && root.child('ontalk').child('rooms').child($roomId).child('counts').child('accepted').isNumber() && root.child('ontalk').child('rooms').child($roomId).child('counts').child('invites').isNumber()    && root.child('ontalk').child('rooms').child($roomId).child('counts').child('accepted').val() === root.child('ontalk').child('rooms').child($roomId).child('counts').child('invites').val()    && (root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() || (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true))))  || (data.child('status').val() === 'pending' && newData.child('status').val() === 'declined'    && ((root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)) || root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid))  || ((data.child('status').val() === 'active' || data.child('status').val() === 'pending')    && newData.child('status').val() === 'suspended' && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true)))  || (data.child('status').val() === 'suspended' && newData.child('status').val() === 'active' && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true)))  || (newData.child('status').val() === 'deleted' && data.child('status').val() !== 'deleted' && root.child('roles').child(auth.uid).val() === 'admin'))",
+            ".validate": "newData.hasChildren(['status', 'reason', 'at', 'by', 'byRole']) && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'active' || newData.child('status').val() === 'suspended' || newData.child('status').val() === 'declined' || newData.child('status').val() === 'deleted') && newData.child('reason').isString() && newData.child('reason').val().length >= 1 && newData.child('reason').val().length <= 200 && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('at').val() <= now + 120000 && newData.child('by').isString() && newData.child('by').val() === auth.uid && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin')     || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')     || (newData.child('byRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil')     || (newData.child('byRole').val() === 'user' && (!root.child('roles').child(auth.uid).exists()))) && (!data.exists() || newData.child('status').val() !== data.child('status').val())",
+            "status": {
+              ".validate": "(newData.val() === 'pending' || newData.val() === 'active' || newData.val() === 'suspended' || newData.val() === 'declined' || newData.val() === 'deleted')"
+            },
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length <= 200"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "byRole": {
+              ".validate": "newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "approval": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && !data.exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'pending' && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)) && newData.exists() && newData.child('by').val() === auth.uid",
+            ".validate": "newData.hasChildren(['at', 'by', 'byRole']) && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('at').val() <= now + 120000 && newData.child('by').isString() && newData.child('by').val() === auth.uid && ((newData.child('byRole').val() === 'auto' && root.child('ontalk').child('settings').child('autoApprove').val() === true)     || (newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin')     || (newData.child('byRole').val() === 'subadmin' && (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true))     || (newData.child('byRole').val() === 'studentcouncil' && (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)))",
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "byRole": {
+              ".validate": "newData.val() === 'auto' || newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "timeout": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true)) && newData.exists() && newData.child('by').val() === auth.uid",
+            ".validate": "newData.hasChildren(['until', 'reason', 'at', 'by', 'byRole']) && newData.child('until').isNumber() && newData.child('until').val() >= 0 && (newData.child('until').val() === 0 || newData.child('until').val() > now) && newData.child('reason').isString() && newData.child('reason').val().length <= 120 && (newData.child('until').val() === 0 || newData.child('reason').val().length >= 1) && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('by').val() === auth.uid && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin'))",
+            "until": {
+              ".validate": "newData.isNumber() && newData.val() >= 0"
+            },
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length <= 120"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "byRole": {
+              ".validate": "newData.val() === 'admin' || newData.val() === 'subadmin'"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "counts": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('invites').child(auth.uid).child('status').val() === 'pending' && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'pending'",
+            ".validate": "newData.hasChildren(['invites', 'accepted']) && newData.child('invites').isNumber() && newData.child('accepted').isNumber() && ((!data.exists() && newData.child('accepted').val() === 0)     || (data.exists() && data.child('invites').isNumber() && data.child('accepted').isNumber()         && newData.child('invites').val() === data.child('invites').val()         && newData.child('accepted').val() === data.child('accepted').val() + 1))",
+            "invites": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 20"
+            },
+            "accepted": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 20"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "members": {
+            "$memberUid": {
+              ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && ( root.child('roles').child(auth.uid).val() === 'admin' || ($memberUid === auth.uid && (data.exists()     || (!data.exists()         && root.child('ontalk').child('rooms').child($roomId).child('invites').child($memberUid).child('status').val() === 'accepted'))))",
+              ".validate": "!newData.exists() || ((newData.val() === 'owner' || newData.val() === 'member') && (!data.exists() || newData.val() === data.val()))"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "invites": {
+            "$invitee": {
+              ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && ( root.child('roles').child(auth.uid).val() === 'admin' || (root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'pending'     && !data.exists() && newData.exists() && newData.child('status').val() === 'pending') || ($invitee === auth.uid && data.exists() && data.child('status').val() === 'pending'     && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'pending' && newData.exists()     && (newData.child('status').val() === 'accepted' || newData.child('status').val() === 'declined')))",
+              ".validate": "!newData.exists() || (newData.hasChildren(['status', 'at', 'byStudentId']) && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'accepted'     || newData.child('status').val() === 'declined') && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('byStudentId').isString() && newData.child('byStudentId').val().matches(/^[0-9]{5}$/) && ((!data.exists() && $invitee !== auth.uid && newData.child('status').val() === 'pending')     || (data.exists() && newData.child('byStudentId').val() === data.child('byStudentId').val())))",
+              "status": {
+                ".validate": "newData.val() === 'pending' || newData.val() === 'accepted' || newData.val() === 'declined'"
+              },
+              "at": {
+                ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000"
+              },
+              "byStudentId": {
+                ".validate": "newData.isString() && newData.val().matches(/^[0-9]{5}$/)"
+              },
+              "$other": {
+                ".validate": "!newData.exists() || data.val() === newData.val()"
+              }
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "names": {
+            "$memberUid": {
+              ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && ($memberUid === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid)",
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length >= 1 && newData.val().length <= 40 && (!data.exists() || newData.val() === data.val()))"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          },
+          "lastMessageAt": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active' && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists()",
+            ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000 && newData.val() >= now - 3600000"
+          },
+          "messageCount": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active' && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists()",
+            ".validate": "newData.isNumber() && newData.val() >= 1 && (!data.exists() || newData.val() === data.val() + 1)"
+          },
+          "$other": {
+            ".validate": "!newData.exists() || data.val() === newData.val()"
+          }
+        }
+      },
+      "messages": {
+        "$roomId": {
+          ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists())",
+          ".indexOn": [
+            "at"
+          ],
+          "$msgId": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && !data.exists() && root.child('ontalk').child('rooms').child($roomId).exists() && root.child('ontalk').child('rooms').child($roomId).child('state').child('status').val() === 'active' && root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists() && !root.child('ontalk').child('restrictions').child('uids').child(auth.uid).exists() && (root.child('ontalk').child('settings').child('chatHours').child('enabled').val() !== true || (root.child('ontalk').child('settings').child('chatHours').child('startMin').isNumber() && root.child('ontalk').child('settings').child('chatHours').child('endMin').isNumber()    && (root.child('ontalk').child('settings').child('chatHours').child('startMin').val() === root.child('ontalk').child('settings').child('chatHours').child('endMin').val()        || (root.child('ontalk').child('settings').child('chatHours').child('startMin').val() < root.child('ontalk').child('settings').child('chatHours').child('endMin').val()            && (((now + 32400000) / 60000) % 1440) >= root.child('ontalk').child('settings').child('chatHours').child('startMin').val() && (((now + 32400000) / 60000) % 1440) < root.child('ontalk').child('settings').child('chatHours').child('endMin').val())        || (root.child('ontalk').child('settings').child('chatHours').child('startMin').val() > root.child('ontalk').child('settings').child('chatHours').child('endMin').val()            && ((((now + 32400000) / 60000) % 1440) >= root.child('ontalk').child('settings').child('chatHours').child('startMin').val() || (((now + 32400000) / 60000) % 1440) < root.child('ontalk').child('settings').child('chatHours').child('endMin').val()))))) && !(root.child('ontalk').child('rooms').child($roomId).child('timeout').child('until').isNumber() && root.child('ontalk').child('rooms').child($roomId).child('timeout').child('until').val() > now)",
+            ".validate": "newData.hasChildren(['text', 'uid', 'at']) && newData.child('text').isString() && newData.child('text').val().length >= 1 && newData.child('text').val().length <= 500 && newData.child('uid').val() === auth.uid",
+            "text": {
+              ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 500 && (!data.exists() || newData.val() === data.val())"
+            },
+            "uid": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid && (!data.exists() || newData.val() === data.val())"
+            },
+            "name": {
+              ".validate": "newData.isString() && newData.val().length <= 40"
+            },
+            "role": {
+              ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user') && (!data.exists() || newData.val() === data.val())"
+            },
+            "studentId": {
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 5)"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000 && newData.val() >= now - 3600000 && (!data.exists() || newData.val() === data.val())"
+            },
+            "deleted": {
+              ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin' && root.child('ontalk').child('rooms').child($roomId).exists()",
+              ".validate": "newData.isBoolean()"
+            },
+            "deletedBy": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "deletedByRole": {
+              ".validate": "newData.val() === 'admin'"
+            },
+            "deletedAt": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          }
+        }
+      },
+      "settings": {
+        ".read": "auth != null",
+        "autoApprove": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+          ".validate": "newData.isBoolean()"
+        },
+        "roles": {
+          "$role": {
+            ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+            ".validate": "($role === 'subadmin' || $role === 'studentcouncil') && newData.isBoolean()"
+          },
+          "$other": {
+            ".validate": "!newData.exists() || data.val() === newData.val()"
+          }
+        },
+        "chatHours": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+          ".validate": "newData.hasChildren(['enabled', 'startMin', 'endMin']) && newData.child('enabled').isBoolean() && newData.child('startMin').isNumber() && newData.child('startMin').val() >= 0 && newData.child('startMin').val() <= 1439 && newData.child('endMin').isNumber() && newData.child('endMin').val() >= 0 && newData.child('endMin').val() <= 1440",
+          "enabled": {
+            ".validate": "newData.isBoolean()"
+          },
+          "startMin": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1439"
+          },
+          "endMin": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
+          },
+          "$other": {
+            ".validate": "!newData.exists() || data.val() === newData.val()"
+          }
+        },
+        "lastBulkApprove": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+          ".validate": "!newData.exists() || (newData.hasChildren(['at', 'by', 'count']) && newData.child('at').isNumber() && newData.child('by').isString() && newData.child('by').val().length <= 64 && newData.child('count').isNumber() && newData.child('count').val() >= 0)",
+          "at": {
+            ".validate": "newData.isNumber() && newData.val() > 0"
+          },
+          "by": {
+            ".validate": "newData.isString() && newData.val().length <= 64"
+          },
+          "count": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "failed": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          },
+          "skipped": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          }
+        },
+        "$other": {
+          ".validate": "!newData.exists() || data.val() === newData.val()"
+        }
+      },
+      "restrictions": {
+        ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+        "uids": {
+          "$uid": {
+            ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('ontalk').child('settings').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('ontalk').child('settings').child('roles').child('studentcouncil').val() === true)))",
+            ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+            ".validate": "!newData.exists() || (newData.hasChildren(['reason', 'at', 'by']) && newData.child('reason').isString() && newData.child('reason').val().length >= 1 && newData.child('reason').val().length <= 200 && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('by').isString() && newData.child('by').val() === auth.uid)",
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 200"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          }
+        },
+        "ips": {
+          "$ipKey": {
+            ".read": "auth != null",
+            ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+            ".validate": "!newData.exists() || (newData.hasChildren(['reason', 'at', 'by']) && newData.child('reason').isString() && newData.child('reason').val().length >= 1 && newData.child('reason').val().length <= 200 && newData.child('at').isNumber() && newData.child('at').val() > 0 && newData.child('by').isString() && newData.child('by').val() === auth.uid)",
+            "reason": {
+              ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 200"
+            },
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() > 0"
+            },
+            "by": {
+              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+            },
+            "$other": {
+              ".validate": "!newData.exists() || data.val() === newData.val()"
+            }
+          }
+        }
+      },
+      "userRooms": {
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin')",
+          "$roomId": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && ( root.child('roles').child(auth.uid).val() === 'admin' || ($uid === auth.uid && (data.exists()     || root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists())))",
+            ".validate": "!newData.exists() || newData.val() === true"
+          },
+          "$other": {
+            ".validate": "!newData.exists() || data.val() === newData.val()"
+          }
+        }
+      },
+      "invites": {
+        "$uid": {
+          ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin')",
+          "$roomId": {
+            ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && ( root.child('roles').child(auth.uid).val() === 'admin' || ($uid === auth.uid && data.exists()) || (!data.exists() && root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid     && root.child('ontalk').child('rooms').child($roomId).child('invites').child($uid).child('status').val() === 'pending'))",
+            ".validate": "!newData.exists() || (newData.hasChildren(['roomName', 'fromName', 'at']) && newData.child('roomName').isString() && newData.child('roomName').val().length >= 1 && newData.child('roomName').val().length <= 40 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 40 && newData.child('at').isNumber() && newData.child('at').val() > 0)"
+          },
+          "$other": {
+            ".validate": "!newData.exists() || data.val() === newData.val()"
+          }
         }
       }
     }

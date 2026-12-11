@@ -469,6 +469,10 @@
   function teardown() {
     teardownFns.forEach((fn) => { try { fn(); } catch (e) {} });
     teardownFns = [];
+    ontalkStopWatch();
+    otv.mode = 'list';
+    otv.roomId = null;
+    otv.room = null;
     stopApprovalWatch();
     hideApprovalScreen();
     chatStarted = false;
@@ -556,6 +560,7 @@
     if (!S().user) return;
     if (key === 'admin' && C.isStaff()) { location.href = 'admin/'; return; }
     if (!C.tabEnabled(key)) key = firstEnabledTab();
+    if (key !== 'ontalk') { ontalkStopWatch(); otv.mode = 'list'; }
     currentTab = key;
     $$('[data-tab-page]').forEach((s) => s.classList.toggle('active', s.dataset.tabPage === key));
     $$('.nav-pill').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
@@ -579,6 +584,7 @@
     else if (key === 'info') renderInfo();
     else if (key === 'mentor') renderMentor();
     else if (key === 'chat') renderChatTab();
+    else if (key === 'ontalk') renderOntalk();
     else if (key === 'suggest') renderSuggest();
     else if (key === 'reels') renderReels();
   }
@@ -1480,6 +1486,499 @@
         },
       ],
     });
+  }
+
+  /* ══ ON톡 (승인제 메신저) ═════════════════════════════════════════════ */
+  const otv = { mode: 'list', roomId: null, room: null, unsubs: [], timer: null };
+
+  function ontalkStopWatch() {
+    otv.unsubs.forEach((fn) => { try { fn(); } catch (e) {} });
+    otv.unsubs = [];
+    if (otv.timer) { clearInterval(otv.timer); otv.timer = null; }
+  }
+
+  async function renderOntalk() {
+    const host = $('#ontalkRoot');
+    if (!host) return;
+    ontalkStopWatch();
+    await C.loadOntalkSettings().catch(() => {});
+    if (otv.mode === 'room' && otv.roomId) return renderOntalkRoom(host);
+    return renderOntalkList(host);
+  }
+
+  async function renderOntalkList(host) {
+    otv.mode = 'list';
+    otv.roomId = null;
+    otv.room = null;
+    host.innerHTML = '<div class="skeleton" style="height:130px"></div>';
+    const me = S().user.uid;
+    let index = {};
+    let inbox = {};
+    try {
+      [index, inbox] = await Promise.all([
+        store.db.get('/ontalk/userRooms/' + me).catch(() => null),
+        store.db.get('/ontalk/invites/' + me).catch(() => null),
+      ]);
+    } catch (e) { /* 아래에서 빈 목록으로 보여 준다 */ }
+    const ids = Object.keys(index || {});
+    const loaded = await Promise.all(ids.map((id) => store.db.get('/ontalk/rooms/' + id).catch(() => null)));
+    const rooms = loaded.map((r, i) => (r ? Object.assign({ id: ids[i] }, r) : null)).filter(Boolean);
+    const previews = {};
+    await Promise.all(rooms.filter((r) => (r.state || {}).status === 'active').map(async (r) => {
+      try {
+        const last = await store.db.getQuery('/ontalk/messages/' + r.id, { orderByChild: 'at', limitToLast: 1 });
+        if (last && last.length) previews[r.id] = last[last.length - 1];
+      } catch (e) { /* 미리보기 실패는 무시 */ }
+    }));
+    const invites = [];
+    for (const id of Object.keys(inbox || {})) {
+      const entry = inbox[id] || {};
+      let room = rooms.find((x) => x.id === id);
+      if (!room) room = await store.db.get('/ontalk/rooms/' + id).catch(() => null);
+      if (room) invites.push(Object.assign({ roomId: id, entry: entry, room: room }));
+    }
+    const restricted = await C.ontalk.myRestriction().catch(() => null);
+    const canWrite = C.featureEnabled('ontalk', 'send');
+    const order = { active: 0, pending: 1, suspended: 2, declined: 3, deleted: 4 };
+    rooms.sort((a, b) => (order[(a.state || {}).status] ?? 9) - (order[(b.state || {}).status] ?? 9)
+      || (Number(b.lastMessageAt) || 0) - (Number(a.lastMessageAt) || 0));
+
+    const inviteHtml = invites.length ? `
+      <div class="card ontalk-invite-banner">
+        <div class="card-head" style="margin-bottom:8px">
+          <div><span class="section-label">초대</span><div class="card-title" style="margin-top:6px">초대 ${invites.length}건</div></div>
+        </div>
+        <div class="list" style="gap:8px">
+          ${invites.map((it) => `
+            <div class="row-between" style="gap:8px;flex-wrap:wrap" data-invite="${U.esc(it.roomId)}">
+              <div class="grow">
+                <strong style="font-size:14px">${U.esc((it.room && it.room.name) || it.entry.roomName || '채팅방')}</strong>
+                <div class="muted small">${U.esc(it.entry.fromName || '학생')}님이 초대했습니다 · ${U.esc(U.rel(it.entry.at))}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn btn-sm btn-primary" type="button" data-invite-accept="${U.esc(it.roomId)}">수락</button>
+                <button class="btn btn-sm btn-ghost" type="button" data-invite-decline="${U.esc(it.roomId)}">거절</button>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>` : '';
+
+    host.innerHTML = `
+      <div class="section-head">
+        <div>
+          <span class="section-label">ON TALK</span>
+          <h2>ON톡</h2>
+          <p class="lead">학번으로 초대하고, 상대가 모두 수락하고 관리자가 허가하면 열리는 메신저입니다.</p>
+        </div>
+        <button class="btn btn-primary btn-sm" id="otCreate" type="button" ${!canWrite || restricted ? 'disabled' : ''}>＋ 새 채팅방</button>
+      </div>
+      ${restricted ? `<div class="card card-flat" style="border-color:var(--danger)"><strong style="font-size:13.5px">채팅방을 만들거나 수락할 수 없습니다</strong>
+        <div class="muted small" style="margin-top:4px">${U.esc(restricted.reason)}</div></div>` : ''}
+      ${!canWrite && !restricted ? `<div class="card card-flat"><div class="muted small">관리자가 ON톡 쓰기를 꺼 두었습니다. 읽기만 가능합니다.</div></div>` : ''}
+      ${inviteHtml}
+      <div class="stack" id="otRooms" style="gap:10px">
+        ${rooms.length ? rooms.map((r) => ontalkRoomCard(r, previews[r.id])).join('')
+          : emptyBox('🗨️', '아직 참여 중인 채팅방이 없습니다. 새 채팅방을 만들어 보세요.')}
+      </div>`;
+
+    const createBtn = $('#otCreate');
+    if (createBtn) createBtn.onclick = () => openOntalkCreate();
+    $$('[data-room-open]', host).forEach((btn) => {
+      btn.onclick = () => openOntalkRoom(btn.dataset.roomOpen);
+    });
+    $$('[data-invite-accept]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const room = await C.ontalk.acceptInvite(btn.dataset.inviteAccept);
+          U.toast('초대를 수락했습니다.', 'ok');
+          if (room && (room.state || {}).status === 'active') openOntalkRoom(btn.dataset.inviteAccept);
+          else renderOntalk();
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-invite-decline]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const ok = await U.confirmDialog({
+          title: '초대를 거절할까요?',
+          message: '거절하면 이 채팅방은 열리지 않을 수 있습니다. 개설자에게 거절이 표시됩니다.',
+          confirmText: '거절', danger: true,
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        try { await C.ontalk.declineInvite(btn.dataset.inviteDecline); U.toast('초대를 거절했습니다.', 'ok'); renderOntalk(); }
+        catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  function ontalkRoomCard(room, preview) {
+    const st = (room.state && room.state.status) || 'pending';
+    const reason = (room.state && room.state.reason) || '';
+    const members = room.members || {};
+    const invites = room.invites || {};
+    const pending = Object.keys(invites).filter((u) => invites[u].status === 'pending').length;
+    const declined = Object.keys(invites).filter((u) => invites[u].status === 'declined').length;
+    const badge = st === 'active' ? 'badge-green' : (st === 'pending' ? 'badge-accent' : 'badge-danger');
+    const dim = st === 'active' || st === 'pending' ? '' : ' is-deleted';
+    const when = Number(room.lastMessageAt) ? U.rel(room.lastMessageAt) : (Number(room.createdAt) ? U.rel(room.createdAt) : '');
+    let sub = '';
+    if (st === 'active' && preview && preview.text) sub = `${U.esc(String(preview.text).slice(0, 60))}${String(preview.text).length > 60 ? '…' : ''} · ${U.esc(U.rel(preview.at))}`;
+    else if (st === 'active') sub = `참여자 ${Object.keys(members).length}명 · 대화 없음`;
+    else if (st === 'pending') sub = `참여자 ${Object.keys(members).length}명 · 초대 수락 ${Object.keys(invites).filter((u) => invites[u].status === 'accepted').length}/${Number((room.counts || {}).invites) || Object.keys(invites).length} · 관리자 승인 대기`;
+    else sub = `참여자 ${Object.keys(members).length}명`;
+    return `<article class="card ontalk-room${dim}" data-room-card="${U.esc(room.id)}">
+      <div class="row-between" style="gap:8px;align-items:flex-start">
+        <div class="grow" style="min-width:0">
+          <div class="row" style="gap:7px;flex-wrap:wrap;align-items:center">
+            <strong style="font-size:15px">${U.esc(room.name || '채팅방')}</strong>
+            <span class="badge ${badge}">${U.esc(C.ontalk.STATUS_LABEL[st] || st)}</span>
+            ${pending && st === 'pending' ? `<span class="badge">초대 대기 ${pending}</span>` : ''}
+            ${declined ? `<span class="badge badge-danger">초대 거절 ${declined}</span>` : ''}
+          </div>
+          <div class="muted small" style="margin-top:5px">${sub}${when ? ` · ${U.esc(when)}` : ''}</div>
+          ${st === 'suspended' || st === 'deleted' || st === 'declined' ? `<div class="small ontalk-reason" style="margin-top:6px">사유: ${U.esc(reason || '사유 없음')}</div>` : ''}
+        </div>
+        <button class="btn btn-sm ${st === 'active' ? 'btn-primary' : 'btn-ghost'}" type="button" data-room-open="${U.esc(room.id)}">${st === 'active' ? '열기' : '보기'}</button>
+      </div>
+    </article>`;
+  }
+
+  function openOntalkRoom(roomId) {
+    otv.mode = 'room';
+    otv.roomId = roomId;
+    renderOntalk();
+  }
+
+  function openOntalkCreate() {
+    const min = C.ontalk.MIN_INVITEES;
+    U.modal({
+      title: '새 채팅방',
+      wide: true,
+      body: `<div class="form-grid">
+        <div class="field"><label>채팅방 이름 *</label>
+          <input class="input" id="otName" maxlength="40" placeholder="예: 1-2 수학 스터디" /></div>
+        <div class="field"><label>초대할 학번 (${min}명 이상) *</label>
+          <div class="stack" id="otRows" style="gap:8px"></div>
+          <button class="btn btn-sm btn-ghost" type="button" id="otAddRow" style="margin-top:8px">＋ 학번 추가</button>
+        </div>
+        <p class="form-note">상대를 <strong>${min}명 이상</strong> 초대해 주세요. 상대가 모두 수락하고 관리자가 허가하면 채팅방이 열립니다.</p>
+        <p class="form-error" id="otErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '개설 신청', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const err = box.querySelector('#otErr');
+            const name = box.querySelector('#otName').value.trim();
+            const rows = Array.from(box.querySelectorAll('[data-ot-row]'));
+            const picked = [];
+            err.textContent = '';
+            for (const row of rows) {
+              const sid = row.querySelector('[data-ot-sid]').value.trim();
+              if (!sid) continue;
+              const state = row.dataset.otState || '';
+              if (state !== 'ok') {
+                err.textContent = `학번 ${sid} 을(를) 확인해 주세요.`;
+                return false;
+              }
+              picked.push({ uid: row.dataset.otUid, studentId: sid, name: row.dataset.otNameValue || '' });
+            }
+            if (picked.length < min) { err.textContent = `상대를 ${min}명 이상 초대해 주세요.`; return false; }
+            const dup = picked.map((p) => p.uid).filter((u, i, arr) => arr.indexOf(u) !== i);
+            if (dup.length) { err.textContent = '같은 사람을 두 번 초대했습니다.'; return false; }
+            const btn = box.querySelector('.modal-actions .btn-primary');
+            if (btn) { btn.disabled = true; btn.textContent = '신청 중…'; }
+            try {
+              const res = await C.ontalk.createRoom({ name, invitees: picked });
+              close();
+              U.toast(res.failed.length ? '채팅방을 만들었습니다. 일부 초대는 전달되지 않았습니다.' : '채팅방 개설을 신청했습니다.', res.failed.length ? undefined : 'ok');
+              openOntalkRoom(res.roomId);
+            } catch (e) {
+              if (btn) { btn.disabled = false; btn.textContent = '개설 신청'; }
+              err.textContent = SOP.friendlyError(e);
+              return false;
+            }
+          },
+        },
+      ],
+      onMount: (box) => {
+        const rows = box.querySelector('#otRows');
+        const addRow = () => {
+          const row = document.createElement('div');
+          row.setAttribute('data-ot-row', '');
+          row.className = 'row ontalk-id-row';
+          row.innerHTML = `<input class="input mono" data-ot-sid maxlength="5" inputmode="numeric" placeholder="10224" style="max-width:110px" />
+            <span class="small grow" data-ot-name style="color:var(--muted)">학번을 입력하세요</span>
+            <button class="btn btn-sm btn-ghost" type="button" data-ot-del title="삭제">✕</button>`;
+          rows.appendChild(row);
+          const input = row.querySelector('[data-ot-sid]');
+          const nameEl = row.querySelector('[data-ot-name]');
+          const lookup = async () => {
+            const sid = input.value.trim();
+            row.dataset.otState = '';
+            row.dataset.otUid = '';
+            row.dataset.otNameValue = '';
+            if (!sid) { nameEl.textContent = '학번을 입력하세요'; nameEl.style.color = 'var(--muted)'; return; }
+            if (!U.parseStudentId(sid)) { row.dataset.otState = 'bad'; nameEl.textContent = '5자리 학번이 아닙니다'; nameEl.style.color = 'var(--danger)'; return; }
+            const me = C.myStudentInfo();
+            if (me && me.studentId === sid) { row.dataset.otState = 'bad'; nameEl.textContent = '나 자신은 초대할 수 없습니다'; nameEl.style.color = 'var(--danger)'; return; }
+            nameEl.textContent = '확인 중…';
+            try {
+              const found = await C.getUserByStudentId(sid);
+              if (!found) { row.dataset.otState = 'bad'; nameEl.textContent = '등록된 계정이 없습니다'; nameEl.style.color = 'var(--danger)'; return; }
+              const other = Array.from(rows.querySelectorAll('[data-ot-row]')).filter((r) => r !== row && r.dataset.otUid === found.uid);
+              if (other.length) { row.dataset.otState = 'bad'; nameEl.textContent = '이미 추가한 학번입니다'; nameEl.style.color = 'var(--danger)'; return; }
+              row.dataset.otState = 'ok';
+              row.dataset.otUid = found.uid;
+              row.dataset.otNameValue = (found.profile && found.profile.name) || '';
+              nameEl.textContent = `✓ ${(found.profile && found.profile.name) || '학생'}`;
+              nameEl.style.color = 'var(--ok)';
+            } catch (e) {
+              row.dataset.otState = 'bad';
+              nameEl.textContent = '확인하지 못했습니다';
+              nameEl.style.color = 'var(--danger)';
+            }
+          };
+          input.addEventListener('blur', lookup);
+          input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
+          row.querySelector('[data-ot-del]').onclick = () => {
+            if (rows.querySelectorAll('[data-ot-row]').length <= 1) return;
+            row.remove();
+          };
+        };
+        box.querySelector('#otAddRow').onclick = addRow;
+        addRow();
+        addRow();
+      },
+    });
+  }
+
+  async function renderOntalkRoom(host) {
+    const id = otv.roomId;
+    const me = S().user.uid;
+    host.innerHTML = '<div class="skeleton" style="height:220px"></div>';
+    const room = await store.db.get('/ontalk/rooms/' + id).catch(() => null);
+    if (!room) {
+      U.toast('채팅방을 열 수 없습니다.');
+      otv.mode = 'list';
+      return renderOntalkList(host);
+    }
+    otv.room = room;
+    const members = room.members || {};
+    const names = room.names || {};
+    const isMember = !!members[me];
+    const myInvite = (room.invites || {})[me];
+    const st = (room.state && room.state.status) || 'pending';
+
+    const memberPills = Object.keys(members).map((uid) => {
+      const label = names[uid] || (uid === me ? ((S().profile && S().profile.name) || '나') : uid.slice(0, 6));
+      return `<span class="badge ${members[uid] === 'owner' ? 'badge-accent' : ''}" style="padding:6px 11px">${U.esc(label)}${members[uid] === 'owner' ? ' · 개설자' : ''}</span>`;
+    }).join('');
+
+    const head = `
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-sm btn-ghost" type="button" id="otBack">← 목록</button>
+        <span class="badge ${st === 'active' ? 'badge-green' : st === 'pending' ? 'badge-accent' : 'badge-danger'}" id="otStatusBadge">${U.esc(C.ontalk.STATUS_LABEL[st] || st)}</span>
+        <span class="spacer"></span>
+        ${isMember && st === 'active' ? '<button class="btn btn-sm btn-ghost" type="button" id="otRename">✏️ 이름 변경</button>' : ''}
+        ${isMember ? '<button class="btn btn-sm btn-ghost" type="button" id="otLeave">나가기</button>' : ''}
+      </div>
+      <div class="card">
+        <div class="row-between" style="gap:10px;flex-wrap:wrap">
+          <h2 style="font-size:19px" id="otRoomName">${U.esc(room.name || '채팅방')}</h2>
+          <span class="muted small">참여자 ${Object.keys(members).length}명</span>
+        </div>
+        <div class="pill-row" style="margin-top:10px;gap:6px" id="otMembers">${memberPills || '<span class="muted small">아직 참여자가 없습니다.</span>'}</div>
+        <p class="small ontalk-reason" style="margin-top:10px" id="otBanner"></p>
+      </div>`;
+
+    if (!isMember) {
+      host.innerHTML = head + `
+        <div class="card">
+          ${myInvite && myInvite.status === 'pending' ? `
+            <div class="card-title">초대를 받았습니다</div>
+            <p class="muted small" style="margin-top:8px">수락하면 이 채팅방의 참여자가 됩니다. (관리자 승인 전에는 대화할 수 없습니다)</p>
+            <div class="row" style="gap:8px;margin-top:14px">
+              <button class="btn btn-primary" type="button" id="otAccept">수락</button>
+              <button class="btn btn-ghost" type="button" id="otDecline">거절</button>
+            </div>` : `<div class="empty"><span class="big">🔒</span>이 채팅방의 참여자가 아닙니다.</div>`}
+        </div>`;
+      $('#otBack').onclick = () => { otv.mode = 'list'; renderOntalk(); };
+      const accept = $('#otAccept');
+      if (accept) accept.onclick = async () => {
+        accept.disabled = true;
+        try { await C.ontalk.acceptInvite(id); U.toast('초대를 수락했습니다.', 'ok'); renderOntalk(); }
+        catch (e) { accept.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+      const decline = $('#otDecline');
+      if (decline) decline.onclick = async () => {
+        decline.disabled = true;
+        try { await C.ontalk.declineInvite(id); U.toast('초대를 거절했습니다.', 'ok'); otv.mode = 'list'; renderOntalk(); }
+        catch (e) { decline.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+      return;
+    }
+
+    host.innerHTML = head + `
+      <div class="chat-shell ontalk-shell">
+        <div class="chat-head">
+          <span class="dot dot-live"></span>
+          <strong style="font-size:14px" id="otChatTitle">${U.esc(room.name || '채팅방')}</strong>
+          <span class="muted small" id="otChatMeta"></span>
+          <span class="spacer"></span>
+          <span class="badge" id="otSendState">확인 중</span>
+        </div>
+        <div class="chat-log" id="otLog" aria-live="polite"></div>
+        <form class="chat-form" id="otForm">
+          <input class="input" id="otInput" maxlength="500" placeholder="메시지를 입력하세요" autocomplete="off" />
+          <button class="btn btn-primary" type="submit" id="otSendBtn">보내기</button>
+        </form>
+      </div>`;
+
+    $('#otBack').onclick = () => { otv.mode = 'list'; renderOntalk(); };
+    const renameBtn = $('#otRename');
+    if (renameBtn) renameBtn.onclick = () => {
+      U.modal({
+        title: '채팅방 이름 변경',
+        body: `<div class="form-grid"><div class="field"><label>새 이름 (참여자 누구나 바꿀 수 있습니다)</label>
+          <input class="input" id="otNewName" maxlength="40" value="${U.escAttr(room.name || '')}" /></div>
+          <p class="form-error" id="otRenameErr"></p></div>`,
+        actions: [
+          { label: '취소', className: 'btn-ghost' },
+          { label: '저장', className: 'btn-primary', close: false, onClick: async (box, close) => {
+            try {
+              await C.ontalk.renameRoom(id, box.querySelector('#otNewName').value);
+              close(); U.toast('이름을 바꿨습니다.', 'ok'); renderOntalk();
+            } catch (e) { box.querySelector('#otRenameErr').textContent = SOP.friendlyError(e); return false; }
+          } },
+        ],
+      });
+    };
+    const leaveBtn = $('#otLeave');
+    if (leaveBtn) leaveBtn.onclick = async () => {
+      const ok = await U.confirmDialog({
+        title: '채팅방에서 나갈까요?',
+        message: '나가면 대화 목록에서 사라지고 새 메시지를 받을 수 없습니다.',
+        confirmText: '나가기', danger: true,
+      });
+      if (!ok) return;
+      try { await C.ontalk.leaveRoom(id); U.toast('채팅방에서 나왔습니다.', 'ok'); otv.mode = 'list'; renderOntalk(); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+
+    updateOntalkRoomState();
+    if (!otv.timer) otv.timer = setInterval(updateOntalkRoomState, 30000);
+
+    const list = await store.db.getQuery('/ontalk/messages/' + id, { orderByChild: 'at', limitToLast: 200 }).catch(() => []);
+    renderOntalkMessages(list || []);
+    const unsubMsgs = store.db.watchQuery('/ontalk/messages/' + id, { orderByChild: 'at', limitToLast: 200 }, (rows) => {
+      renderOntalkMessages(rows || []);
+    });
+    otv.unsubs.push(unsubMsgs);
+    const unsubRoom = store.db.watch('/ontalk/rooms/' + id, (fresh) => {
+      if (!fresh) return;
+      otv.room = fresh;
+      const nameEl = $('#otRoomName');
+      if (nameEl) nameEl.textContent = fresh.name || '채팅방';
+      const chatTitle = $('#otChatTitle');
+      if (chatTitle) chatTitle.textContent = fresh.name || '채팅방';
+      updateOntalkRoomState();
+    });
+    otv.unsubs.push(unsubRoom);
+
+    $('#otForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const input = $('#otInput');
+      const text = input.value.trim();
+      if (!text) return;
+      const why = C.ontalk.blockReason(otv.room, Date.now());
+      if (why) { U.toast(why); return; }
+      input.value = '';
+      try {
+        await C.ontalk.sendMessage(id, text);
+        scrollOntalkBottom();
+      } catch (err) {
+        U.toast(SOP.friendlyError(err));
+        input.value = text;
+      }
+    };
+    $('#otInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        const form = $('#otForm');
+        if (form) form.requestSubmit();
+      }
+    });
+  }
+
+  function updateOntalkRoomState() {
+    const room = otv.room;
+    if (!room) return;
+    const st = (room.state && room.state.status) || 'pending';
+    const badge = $('#otStatusBadge');
+    if (badge) {
+      badge.textContent = C.ontalk.STATUS_LABEL[st] || st;
+      badge.className = 'badge ' + (st === 'active' ? 'badge-green' : st === 'pending' ? 'badge-accent' : 'badge-danger');
+    }
+    const banner = $('#otBanner');
+    const why = C.ontalk.blockReason(room, Date.now());
+    if (banner) {
+      banner.textContent = why || '';
+      banner.hidden = !why;
+      banner.style.color = why ? 'var(--danger)' : '';
+    }
+    const sendState = $('#otSendState');
+    if (sendState) {
+      sendState.textContent = why ? '보낼 수 없음' : '실시간';
+      sendState.className = 'badge ' + (why ? 'badge-danger' : 'badge-green');
+    }
+    const input = $('#otInput');
+    const btn = $('#otSendBtn');
+    if (input) input.disabled = !!why;
+    if (btn) btn.disabled = !!why;
+    const meta = $('#otChatMeta');
+    if (meta) {
+      const hours = C.ontalk.chatHours(Date.now());
+      meta.textContent = hours.enabled ? `채팅 가능 ${hours.label}` : '채팅 가능 시간 제한 없음';
+    }
+  }
+
+  function renderOntalkMessages(rows) {
+    const log = $('#otLog');
+    if (!log) return;
+    const me = S().user.uid;
+    const msgs = (rows || []).filter((m) => m && m.at);
+    if (!msgs.length) {
+      log.innerHTML = '<div class="system-msg">아직 대화가 없습니다. 첫 메시지를 남겨 보세요.</div>';
+      return;
+    }
+    const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 140;
+    log.innerHTML = msgs.map((m) => {
+      const mine = m.uid === me;
+      const who = (otv.room && otv.room.names && otv.room.names[m.uid]) || m.name || '학생';
+      if (m.deleted) {
+        return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">관리자에 의해 삭제된 메시지입니다</div></div></div>`;
+      }
+      return `<div class="msg ${mine ? 'mine' : ''}">
+        ${mine ? '' : C.avatarHtml(who, m.role)}
+        <div class="bubble-wrap">
+          ${mine ? '' : `<div class="who">${U.esc(who)}</div>`}
+          <div class="bubble">${U.esc(m.text || '')}</div>
+          <div class="time">${U.esc(U.fmtTime(m.at))}</div>
+        </div>
+      </div>`;
+    }).join('');
+    if (nearBottom || !log.dataset.scrolled) {
+      log.dataset.scrolled = '1';
+      scrollOntalkBottom();
+    }
+  }
+
+  function scrollOntalkBottom() {
+    const log = $('#otLog');
+    if (log) log.scrollTop = log.scrollHeight;
   }
 
   /* ══ profile menu / student id request ═══════════════════════════════ */

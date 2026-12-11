@@ -36,8 +36,16 @@
         ref.on('value', handler);
         return () => ref.off('value', handler);
       },
-      watchQuery: (path, opts, cb) => {
+      getQuery: async (path, opts) => {
         let ref = dbSdk.ref(path);
+        if (opts && opts.orderByChild) ref = ref.orderByChild(opts.orderByChild);
+        if (opts && opts.limitToLast) ref = ref.limitToLast(opts.limitToLast);
+        const snap = await ref.once('value');
+        const list = [];
+        snap.forEach((child) => { list.push({ key: child.key, ...(child.val() || {}) }); });
+        return list;
+      },
+      watchQuery: (path, opts, cb) => {        let ref = dbSdk.ref(path);
         if (opts && opts.orderByChild) ref = ref.orderByChild(opts.orderByChild);
         if (opts && opts.limitToLast) ref = ref.limitToLast(opts.limitToLast);
         const handler = (snap) => {

@@ -19,6 +19,7 @@
   const SECTIONS = [
     { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
     { key: 'approvals', label: '회원가입 승인', icon: '✅', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '가입 신청 승인·거절', render: renderApprovals, gate: () => C.canApproveSignups() },
+    { key: 'ontalk', label: 'ON톡', icon: '🗨️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '채팅방 승인·중지·삭제', render: renderOntalk, gate: () => C.ontalk.canApprove() },
     { key: 'notices', label: '공지사항', icon: '📢', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '공지 전송·관리', render: renderNotices },
     { key: 'tabs', label: '탭 관리', icon: '🧭', roles: ['admin', 'subadmin'], desc: '탭·기능 켜고 끄기', render: renderTabs },
     { key: 'studentids', label: '학번 관리', icon: '🪪', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '학번 수정·승인', render: renderStudentIds },
@@ -66,6 +67,7 @@
 
       await C.fetchIp();
       C.logAccess('/admin').catch(() => {});
+      await C.ontalk.loadSettings().catch(() => {});
 
       const lock = await C.guard();
       if (lock) { deny(lock.reason ? `이용이 제한되었습니다: ${lock.reason}` : '이용이 제한된 계정입니다.', true); return; }
@@ -668,13 +670,13 @@
             const enabled = conf.enabled !== false;
             const adminTaken = conf.updatedByRole === 'admin' && S().role !== 'admin';
             const adminLock = (conf.disabledByRole === 'admin' && S().role !== 'admin') || adminTaken;
-            const features = ['schedule', 'info', 'chat', 'reels'].includes(t.key);
+            const features = ['schedule', 'info', 'chat', 'reels', 'ontalk'].includes(t.key);
             return `<div class="row-item" style="flex-wrap:wrap">
               <span style="font-size:17px">${t.icon}</span>
               <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(t.label)}</div>
                 <div class="sub">${U.esc(t.desc)}${!enabled ? ` · <span style="color:var(--danger)">중지됨 (${U.roleLabel(conf.disabledByRole || 'admin')})</span>` : ''}</div></div>
               ${features ? `<div class="pill-row" style="gap:10px">
-                ${t.key === 'chat' ? featureToggle(t.key, 'send', '메시지 보내기', conf) : featureToggle(t.key, 'write', '쓰기', conf)}
+                ${t.key === 'chat' || t.key === 'ontalk' ? featureToggle(t.key, 'send', t.key === 'chat' ? '메시지 보내기' : '메시지 보내기', conf) : featureToggle(t.key, 'write', '쓰기', conf)}
               </div>` : ''}
               <label class="switch" title="${adminLock ? '관리자가 설정한 탭은 관리자만 바꿀 수 있습니다.' : ''}">
                 <input type="checkbox" data-tab-toggle="${t.key}" aria-label="${U.escAttr(t.label)} 탭 사용" ${enabled ? 'checked' : ''} ${adminLock ? 'disabled' : ''} />
@@ -1166,7 +1168,511 @@
     });
   }
 
+  /* ══ ON톡 (승인제 메신저) ══════════════════════════════════════════════ */
+  const otNames = new Map();
+  let otFilter = 'all';
+
+  function otStatus(room) { return (room.state && room.state.status) || 'pending'; }
+  function otStatusBadge(st) {
+    const cls = st === 'active' ? 'badge-green' : st === 'pending' ? 'badge-accent' : 'badge-danger';
+    return `<span class="badge ${cls}">${U.esc(C.ontalk.STATUS_LABEL[st] || st)}</span>`;
+  }
+  async function otNameFor(uid) {
+    if (!uid) return '—';
+    if (otNames.has(uid)) return otNames.get(uid);
+    let label = String(uid).slice(0, 8);
+    if (allUsers[uid] && allUsers[uid].name) label = allUsers[uid].name;
+    else {
+      try {
+        const p = await store.db.get('/users/' + uid);
+        if (p && p.name) label = p.name;
+      } catch (e) { /* 볼 수 없는 계정은 uid 로 표시 */ }
+    }
+    otNames.set(uid, label);
+    return label;
+  }
+  function otMembersText(room) {
+    const members = room.members || {};
+    const names = room.names || {};
+    const labels = Object.keys(members).map((uid) => names[uid] || (allUsers[uid] && allUsers[uid].name) || String(uid).slice(0, 6));
+    const shown = labels.slice(0, 3).join(', ');
+    return `${U.esc(shown)}${labels.length > 3 ? ` 외 ${labels.length - 3}명` : ''} <span class="badge">${labels.length}명</span>`;
+  }
+
+  async function renderOntalk(host) {
+    await C.loadOntalkSettings();
+    const settings = C.ontalk.settings();
+    const isAdmin = S().role === 'admin';
+    const canApprove = C.ontalk.canApprove();
+    const canSuspend = C.ontalk.canSuspend();
+    const canDelete = C.ontalk.canDelete();
+    const roomsRaw = (await store.db.get('/ontalk/rooms').catch(() => null)) || {};
+    const rooms = Object.keys(roomsRaw).map((id) => Object.assign({ id }, roomsRaw[id] || {}))
+      .sort((a, b) => (Number(b.lastMessageAt) || Number(b.createdAt) || 0) - (Number(a.lastMessageAt) || Number(a.createdAt) || 0));
+    const restrictions = isAdmin
+      ? ((await store.db.get('/ontalk/restrictions').catch(() => null)) || { uids: {}, ips: {} })
+      : { uids: {}, ips: {} };
+    const pending = rooms.filter((r) => otStatus(r) === 'pending');
+    const count = (s) => rooms.filter((r) => otStatus(r) === s).length;
+    const autoOn = settings.autoApprove === true;
+    const hours = settings.chatHours || { enabled: false, startMin: 0, endMin: 1440 };
+    const roles = settings.roles || {};
+
+    let html = panelHead('ON톡', '학생 채팅방을 조회하고 개설을 허가·거절합니다. 중지·삭제는 사유와 함께 기록됩니다.')
+      + `<div class="stat-row">
+      ${stat('전체 채팅방', String(rooms.length), '중지·삭제 포함')}
+      ${stat('승인 대기', String(pending.length), pending.length ? '확인이 필요합니다' : '모두 처리됨', pending.length ? 'accent' : 'sage')}
+      ${stat('운영 중', String(count('active')), '대화 가능한 방', 'sage')}
+      ${stat('중지·삭제', String(count('suspended') + count('deleted') + count('declined')), '이용 정지·개설 거절', 'lav')}
+    </div>`;
+
+    if (pending.length && canApprove) {
+      html += `<div class="admin-card">
+        <h3>개설 승인 대기 <span class="badge badge-accent">${pending.length}</span></h3>
+        <div class="list" style="gap:8px">
+          ${pending.map((r) => {
+            const invites = r.invites || {};
+            const accepted = Object.keys(invites).filter((u) => invites[u].status === 'accepted').length;
+            const declined = Object.keys(invites).filter((u) => invites[u].status === 'declined').length;
+            const need = Number((r.counts || {}).invites) || Object.keys(invites).length;
+            return `<div class="row-item" style="flex-wrap:wrap">
+              <div class="grow">
+                <div style="font-weight:750;font-size:13.8px">${U.esc(r.name || '이름 없음')} ${otStatusBadge('pending')}
+                  ${r.createdForce ? '<span class="badge">강제 개설</span>' : ''}</div>
+                <div class="sub">${otMembersText(r)}</div>
+                <div class="sub">초대 수락 ${accepted}/${need}${declined ? ` · 거절 ${declined}` : ''} · 신청 ${U.esc(U.fmtDateTime(r.createdAt))}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn btn-sm btn-primary" type="button" data-ot-approve="${U.escAttr(r.id)}">승인</button>
+                <button class="btn btn-sm btn-ghost" type="button" data-ot-reject="${U.escAttr(r.id)}">거절</button>
+              </div>
+            </div>`;
+          }).join('')}
+        </div>
+        <p class="hint" style="margin-top:10px">학생이 모두 초대를 수락하고 관리자가 승인하면 채팅방이 열립니다. (초대가 남아 있으면 승인만 기록되고, 마지막 수락자가 방을 엽니다)</p>
+      </div>`;
+    }
+
+    if (isAdmin) {
+      html += `<div class="admin-grid">
+        <div class="admin-card" id="otAutoCard">
+          <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
+            <div class="grow">
+              <div style="font-weight:750;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                ⚡ 자동 개설 허가 <span class="badge ${autoOn ? 'badge-green' : ''}" id="otAutoState">${autoOn ? '켜짐 · 승인 없이 개설' : '꺼짐 · 관리자 승인 후 개설'}</span>
+              </div>
+              <div class="hint" style="margin-top:4px">켜면 새 채팅방이 <strong>승인 없이</strong> 개설됩니다. (초대받은 사람의 수락은 그대로 필요합니다)</div>
+            </div>
+            <label class="switch" title="자동 개설 허가 켜기·끄기">
+              <input type="checkbox" data-ot-auto aria-label="자동 개설 허가" ${autoOn ? 'checked' : ''} />
+              <span></span>
+            </label>
+          </div>
+          <p class="hint" style="margin-top:10px">⚠️ 켜 두면 확인 없이 방이 열립니다. 평소에는 꺼 두세요. 학생에게는 「관리자 허가 없이 개설」로 보입니다.</p>
+        </div>
+        <div class="admin-card">
+          <h3>ON톡 권한 (역할별)</h3>
+          <div class="list" style="gap:8px">
+            ${[['admin', '관리자', '항상 승인·중지·삭제·설정', true, true],
+               ['subadmin', '부관리자', '켜면 개설 승인과 중지(삭제 제외)를 할 수 있습니다.', roles.subadmin === true, false],
+               ['studentcouncil', '학생회', '켜면 개설 승인만 할 수 있습니다.', roles.studentcouncil === true, false]]
+              .map(([role, label, desc, on, fixed]) => `
+              <div class="row-item">
+                <span class="avatar role-${role}">${U.esc(U.initials(label))}</span>
+                <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(label)}</div>
+                  <div class="sub">${U.esc(desc)}</div></div>
+                <label class="switch" title="${fixed ? '관리자는 항상 모든 권한이 있습니다.' : ''}">
+                  <input type="checkbox" data-ot-role="${role}" ${on ? 'checked' : ''} ${fixed ? 'disabled' : ''} />
+                  <span></span>
+                </label>
+              </div>`).join('')}
+          </div>
+          <p class="hint" style="margin-top:10px">토글을 끄면 그 역할은 ON톡 메뉴 자체가 사라지고, 규칙에서도 쓰기가 거부됩니다.</p>
+        </div>
+      </div>
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>채팅 가능 시간</h3>
+          <p class="hint">모든 ON톡 방에 적용됩니다. 한국 시간(KST) 기준이고, 자정을 넘는 시간(예: 22:00–02:00)도 됩니다.</p>
+          <label class="checkline" style="margin-top:10px"><input type="checkbox" id="otHoursOn" ${hours.enabled ? 'checked' : ''}/> 채팅 가능 시간 제한 사용</label>
+          <div class="row" style="gap:9px;margin-top:10px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="max-width:130px"><label>시작</label><input class="input" type="time" id="otHoursStart" value="${U.escAttr(C.ontalk.minutesLabel(hours.startMin))}" /></div>
+            <div class="field" style="max-width:130px"><label>종료</label><input class="input" type="time" id="otHoursEnd" value="${U.escAttr(C.ontalk.minutesLabel(hours.endMin))}" /></div>
+            <button class="btn btn-primary btn-sm" type="button" id="otHoursSave">저장</button>
+          </div>
+          <p class="hint" style="margin-top:8px">지금: ${C.ontalk.chatHours(Date.now()).open ? '<strong style="color:var(--ok)">채팅 가능</strong>' : '<strong style="color:var(--danger)">채팅 불가</strong>'} · 표시 ${U.esc(C.ontalk.chatHours(Date.now()).label)}</p>
+        </div>
+        <div class="admin-card">
+          <h3>이용 제한 (채팅방 개설·수락·발화 금지)</h3>
+          <div class="form-grid two">
+            <div class="field"><label>UID 또는 학번</label><input class="input mono" id="otRestrictUid" placeholder="10224 또는 UID" /></div>
+            <div class="field"><label>사유 *</label><input class="input" id="otRestrictReason" maxlength="120" placeholder="예: 채팅 도배" /></div>
+          </div>
+          <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+            <button class="btn btn-primary btn-sm" type="button" id="otRestrictAdd">UID 제한</button>
+            <input class="input mono" id="otRestrictIp" placeholder="IP (예: 203.0.113.24)" style="max-width:200px" />
+            <button class="btn btn-ghost btn-sm" type="button" id="otRestrictIpAdd">IP 제한</button>
+          </div>
+          <div class="list" style="margin-top:12px;gap:6px">
+            ${Object.keys(restrictions.uids || {}).map((uid) => `<div class="row-item" style="padding:8px 11px">
+              <div class="grow"><strong style="font-size:12.8px">👤 ${U.esc(uid.slice(0, 10))}</strong>
+                <div class="sub">${U.esc((restrictions.uids[uid] || {}).reason || '사유 없음')} · ${U.esc(U.rel((restrictions.uids[uid] || {}).at))}</div></div>
+              <button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-uid="${U.escAttr(uid)}">해제</button></div>`).join('')}
+            ${Object.keys(restrictions.ips || {}).map((key) => `<div class="row-item" style="padding:8px 11px">
+              <div class="grow"><strong style="font-size:12.8px" class="mono">🌐 ${U.esc(key)}</strong>
+                <div class="sub">${U.esc((restrictions.ips[key] || {}).reason || '사유 없음')} · ${U.esc(U.rel((restrictions.ips[key] || {}).at))}</div></div>
+              <button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-ip="${U.escAttr(key)}">해제</button></div>`).join('')}
+            ${Object.keys(restrictions.uids || {}).length + Object.keys(restrictions.ips || {}).length === 0 ? '<p class="hint">적용 중인 이용 제한이 없습니다.</p>' : ''}
+          </div>
+          <p class="hint" style="margin-top:10px">UID 제한은 규칙에서도 강제됩니다. IP 제한은 앱이 접속 IP를 확인해 적용합니다. (규칙은 접속 IP를 볼 수 없습니다)</p>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>강제 개설 <span class="badge badge-accent">관리자</span></h3>
+        <p class="hint">학번·UID·이름으로 사람을 찾아 2명 이상 고르면, 초대·승인 없이 바로 열리는 채팅방을 만듭니다.</p>
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap;align-items:flex-end">
+          <div class="field" style="max-width:220px"><label>채팅방 이름</label><input class="input" id="otForceName" maxlength="40" placeholder="예: 1-2 임원 회의" /></div>
+          <div class="field" style="max-width:260px"><label>사람 찾기</label><input class="input" id="otForceSearch" placeholder="학번 · UID · 이름" /></div>
+          <button class="btn btn-primary btn-sm" type="button" id="otForceMake" disabled>강제 개설</button>
+          <span class="muted small" id="otForceCount">0명 선택</span>
+        </div>
+        <div class="list" id="otForceResults" style="margin-top:10px;gap:6px;max-height:280px;overflow:auto"></div>
+      </div>`;
+    }
+
+    html += `<div class="admin-card">
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <h3 style="margin:0">채팅방 목록 <span class="badge">${rooms.length}</span></h3>
+        <span class="spacer"></span>
+        <input class="input" id="otRoomSearch" placeholder="방 이름 · 참여자 학번/이름" style="max-width:230px" />
+      </div>
+      <div class="pill-row" style="gap:6px;margin-bottom:10px">
+        ${[['all', '전체'], ['pending', '승인 대기'], ['active', '운영 중'], ['suspended', '중지'], ['deleted', '삭제'], ['declined', '개설 거절']]
+          .map(([key, label]) => `<button class="btn btn-sm ${otFilter === key ? 'btn-primary' : 'btn-ghost'}" type="button" data-ot-filter="${key}">${label}</button>`).join('')}
+      </div>
+      <div id="otRoomTable"></div>
+    </div>`;
+
+    host.innerHTML = html;
+
+    /* ── 방 목록 표 ── */
+    function drawRooms() {
+      const q = String(($('#otRoomSearch') || {}).value || '').trim().toLowerCase();
+      const filtered = rooms.filter((r) => {
+        if (otFilter !== 'all' && otStatus(r) !== otFilter) return false;
+        if (!q) return true;
+        if (String(r.name || '').toLowerCase().includes(q)) return true;
+        const names = r.names || {};
+        return Object.keys(r.members || {}).some((uid) => {
+          const sid = (allUsers[uid] || {}).studentId || '';
+          const label = names[uid] || (allUsers[uid] || {}).name || '';
+          return String(sid).includes(q) || String(label).toLowerCase().includes(q) || String(uid).includes(q);
+        });
+      });
+      const box = $('#otRoomTable');
+      if (!box) return;
+      if (!filtered.length) {
+        box.innerHTML = empty('🗨️', '조건에 맞는 채팅방이 없습니다.');
+        return;
+      }
+      box.innerHTML = `<div class="table-wrap"><table class="table"><thead><tr>
+        <th>이름</th><th>참여자</th><th>마지막 대화</th><th>상태</th><th>생성일</th><th>개설자</th><th></th>
+      </tr></thead><tbody>
+        ${filtered.map((r) => {
+          const st = otStatus(r);
+          const reason = (r.state && r.state.reason) || '';
+          const timeoutUntil = Number((r.timeout && r.timeout.until) || 0);
+          return `<tr>
+            <td>${U.esc(r.name || '이름 없음')}${r.createdForce ? ' <span class="badge">강제</span>' : ''}
+              ${timeoutUntil > Date.now() ? ` <span class="badge badge-danger">타임아웃 ~${U.esc(U.fmtTime(timeoutUntil))}</span>` : ''}
+              ${reason && st !== 'active' ? `<div class="sub" style="font-size:11px">${U.esc(reason)}</div>` : ''}</td>
+            <td style="font-size:12px">${otMembersText(r)}</td>
+            <td>${r.lastMessageAt ? U.esc(U.rel(r.lastMessageAt)) : '—'}</td>
+            <td>${otStatusBadge(st)}</td>
+            <td>${U.esc(U.fmtDate(r.createdAt))}</td>
+            <td>${U.esc(r.names && r.names[r.createdBy] ? r.names[r.createdBy] : (r.createdByName || String(r.createdBy || '').slice(0, 8)))}</td>
+            <td style="white-space:nowrap">
+              ${canSuspend ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-timeout="${U.escAttr(r.id)}">타임아웃</button>` : ''}
+              ${canSuspend && (st === 'active' || st === 'pending') ? `<button class="btn btn-sm btn-danger" type="button" data-ot-suspend="${U.escAttr(r.id)}">중지</button>` : ''}
+              ${canSuspend && st === 'suspended' ? `<button class="btn btn-sm btn-primary" type="button" data-ot-resume="${U.escAttr(r.id)}">해제</button>` : ''}
+              ${canDelete && st !== 'deleted' ? `<button class="btn btn-sm btn-danger" type="button" data-ot-delete="${U.escAttr(r.id)}">삭제</button>` : ''}
+            </td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>`;
+
+      $$('[data-ot-suspend]', box).forEach((btn) => { btn.onclick = () => otReasonDialog('suspend', btn.dataset.otSuspend, host); });
+      $$('[data-ot-resume]', box).forEach((btn) => { btn.onclick = () => otReasonDialog('resume', btn.dataset.otResume, host); });
+      $$('[data-ot-delete]', box).forEach((btn) => { btn.onclick = () => otReasonDialog('delete', btn.dataset.otDelete, host); });
+      $$('[data-ot-timeout]', box).forEach((btn) => { btn.onclick = () => otTimeoutDialog(btn.dataset.otTimeout, host); });
+    }
+    drawRooms();
+    const searchInput = $('#otRoomSearch');
+    if (searchInput) searchInput.oninput = drawRooms;
+    $$('[data-ot-filter]', host).forEach((btn) => {
+      btn.onclick = () => {
+        otFilter = btn.dataset.otFilter;
+        $$('[data-ot-filter]', host).forEach((b) => b.classList.toggle('btn-primary', b === btn));
+        $$('[data-ot-filter]', host).forEach((b) => b.classList.toggle('btn-ghost', b !== btn));
+        drawRooms();
+      };
+    });
+
+    /* ── 개설 승인 / 거절 ── */
+    $$('[data-ot-approve]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.otApprove;
+        const room = rooms.find((r) => r.id === id) || {};
+        const invites = room.invites || {};
+        const need = Number((room.counts || {}).invites) || Object.keys(invites).length;
+        const accepted = Object.keys(invites).filter((u) => invites[u].status === 'accepted').length;
+        const ok = await U.confirmDialog({
+          title: '채팅방 개설을 허가할까요?',
+          message: `<strong>${U.esc(room.name || '채팅방')}</strong><br/>초대 수락 ${accepted}/${need}. ` +
+            (accepted < need ? '아직 수락하지 않은 사람이 있어, 허가만 기록되고 방은 마지막 수락 때 열립니다.'
+              : '모두 수락했으므로 바로 열립니다.'),
+          confirmText: '허가',
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+          await C.ontalk.approveRoom(id);
+          U.toast('개설을 허가했습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-ot-reject]', host).forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.otReject;
+        const room = rooms.find((r) => r.id === id) || {};
+        U.modal({
+          title: `개설 거절 · ${room.name || '채팅방'}`,
+          body: `<p class="muted small" style="margin-bottom:10px">거절하면 개설자와 초대받은 사람에게 사유가 보입니다.</p>
+            <div class="form-grid"><div class="field"><label>사유 *</label>
+              <input class="input" id="otRejectReason" maxlength="120" placeholder="예: 인원이 부족합니다" /></div>
+              <p class="form-error" id="otRejectErr"></p></div>`,
+          actions: [
+            { label: '취소', className: 'btn-ghost' },
+            { label: '거절', className: 'btn-primary', close: false, onClick: async (box, close) => {
+              const why = box.querySelector('#otRejectReason').value.trim();
+              if (!why) { box.querySelector('#otRejectErr').textContent = '사유를 입력해 주세요.'; return false; }
+              try { await C.ontalk.rejectRoom(id, why); close(); U.toast('개설을 거절했습니다.', 'ok'); goTo('ontalk'); }
+              catch (e) { box.querySelector('#otRejectErr').textContent = SOP.friendlyError(e); return false; }
+            } },
+          ],
+        });
+      };
+    });
+
+    /* ── 자동 개설 허가 / 권한 토글 ── */
+    const autoInput = $('[data-ot-auto]', host);
+    if (autoInput) {
+      autoInput.onchange = async () => {
+        const next = autoInput.checked;
+        autoInput.disabled = true;
+        try {
+          await store.db.set('/ontalk/settings/autoApprove', next);
+          await C.loadOntalkSettings();
+          U.toast(next ? '자동 개설 허가를 켰습니다.' : '자동 개설 허가를 껐습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) {
+          autoInput.checked = !next;
+          autoInput.disabled = false;
+          U.toast(SOP.friendlyError(e));
+        }
+      };
+    }
+    $$('[data-ot-role]', host).forEach((input) => {
+      if (input.disabled) return;
+      input.onchange = async () => {
+        const role = input.dataset.otRole;
+        const next = input.checked;
+        try {
+          await store.db.set('/ontalk/settings/roles/' + role, next);
+          await C.loadOntalkSettings();
+          buildNav();
+          U.toast(next ? `${U.roleLabel(role)} ON톡 권한을 켰습니다.` : `${U.roleLabel(role)} ON톡 권한을 껐습니다.`, 'ok');
+          goTo('ontalk');
+        } catch (e) { input.checked = !next; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    const hoursSave = $('#otHoursSave');
+    if (hoursSave) hoursSave.onclick = async () => {
+      const startMin = C.ontalk.labelToMinutes($('#otHoursStart').value);
+      const endMin = C.ontalk.labelToMinutes($('#otHoursEnd').value);
+      if (startMin === null || endMin === null) { U.toast('시간은 HH:MM 형식으로 입력해 주세요.'); return; }
+      try {
+        await store.db.set('/ontalk/settings/chatHours', {
+          enabled: $('#otHoursOn').checked, startMin, endMin,
+        });
+        await C.loadOntalkSettings();
+        U.toast('채팅 가능 시간을 저장했습니다.', 'ok');
+        goTo('ontalk');
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+
+    /* ── 이용 제한 ── */
+    const addUidBtn = $('#otRestrictAdd');
+    if (addUidBtn) addUidBtn.onclick = async () => {
+      const raw = $('#otRestrictUid').value.trim();
+      const reason = $('#otRestrictReason').value.trim();
+      if (!raw) { U.toast('UID 또는 학번을 입력해 주세요.'); return; }
+      if (!reason) { U.toast('사유를 입력해 주세요.'); return; }
+      try {
+        let uid = raw;
+        if (/^\d{5}$/.test(raw)) {
+          uid = await store.db.get('/studentIds/' + raw);
+          if (!uid) { U.toast('그 학번의 계정이 없습니다.'); return; }
+        }
+        await store.db.set('/ontalk/restrictions/uids/' + uid, { reason, at: Date.now(), by: S().user.uid });
+        await C.mod.audit('ontalkRestrict', 'ontalk/restrictions/uids/' + uid, { reason });
+        U.toast('이용을 제한했습니다.', 'ok');
+        goTo('ontalk');
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    const addIpBtn = $('#otRestrictIpAdd');
+    if (addIpBtn) addIpBtn.onclick = async () => {
+      const ip = $('#otRestrictIp').value.trim();
+      const reason = $('#otRestrictReason').value.trim();
+      if (!ip) { U.toast('IP를 입력해 주세요.'); return; }
+      if (!reason) { U.toast('사유를 입력해 주세요.'); return; }
+      try {
+        await store.db.set('/ontalk/restrictions/ips/' + C.ipKey(ip), { reason, at: Date.now(), by: S().user.uid });
+        await C.mod.audit('ontalkRestrict', 'ontalk/restrictions/ips/' + C.ipKey(ip), { reason });
+        U.toast('IP 이용을 제한했습니다.', 'ok');
+        goTo('ontalk');
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $$('[data-ot-unrestrict-uid]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await store.db.remove('/ontalk/restrictions/uids/' + btn.dataset.otUnrestrictUid);
+          await C.mod.audit('ontalkUnrestrict', 'ontalk/restrictions/uids/' + btn.dataset.otUnrestrictUid, {});
+          U.toast('제한을 해제했습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-ot-unrestrict-ip]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        try {
+          await store.db.remove('/ontalk/restrictions/ips/' + btn.dataset.otUnrestrictIp);
+          await C.mod.audit('ontalkUnrestrict', 'ontalk/restrictions/ips/' + btn.dataset.otUnrestrictIp, {});
+          U.toast('IP 제한을 해제했습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+
+    /* ── 강제 개설 ── */
+    const forceSearch = $('#otForceSearch');
+    if (forceSearch) {
+      const selected = new Map();
+      const updateCount = () => {
+        const btn = $('#otForceMake');
+        if (btn) btn.disabled = selected.size < 2;
+        const c = $('#otForceCount');
+        if (c) c.textContent = `${selected.size}명 선택`;
+      };
+      const drawCandidates = () => {
+        const q = forceSearch.value.trim().toLowerCase();
+        const box = $('#otForceResults');
+        if (!box) return;
+        if (!q) { box.innerHTML = '<p class="hint">학번·UID·이름을 입력하면 후보가 나옵니다.</p>'; return; }
+        const list = Object.keys(allUsers || {}).map((uid) => Object.assign({ uid }, allUsers[uid] || {}))
+          .filter((u) => String(u.name || '').toLowerCase().includes(q) || String(u.studentId || '').includes(q) || String(u.uid).includes(q))
+          .slice(0, 20);
+        if (!list.length) { box.innerHTML = '<p class="hint">해당하는 계정이 없습니다.</p>'; return; }
+        box.innerHTML = list.map((u) => `<label class="row-item" style="padding:8px 11px;cursor:pointer">
+          <input type="checkbox" data-ot-pick="${U.escAttr(u.uid)}" ${selected.has(u.uid) ? 'checked' : ''} />
+          <div class="grow"><strong style="font-size:13px">${U.esc(u.name || '이름없음')}</strong>
+            <div class="sub">${U.esc(U.parseStudentId(u.studentId) ? U.parseStudentId(u.studentId).fullLabel : '학번 미등록')} · ${U.esc(u.email || '')}</div></div>
+          <span class="mono small">${U.esc(String(u.uid).slice(0, 8))}</span></label>`).join('');
+        $$('[data-ot-pick]', box).forEach((input) => {
+          input.onchange = () => {
+            if (input.checked) selected.set(input.dataset.otPick, true);
+            else selected.delete(input.dataset.otPick);
+            updateCount();
+          };
+        });
+      };
+      forceSearch.oninput = drawCandidates;
+      drawCandidates();
+      updateCount();
+      const make = $('#otForceMake');
+      if (make) make.onclick = async () => {
+        const members = Array.from(selected.keys());
+        if (members.length < 2) { U.toast('2명 이상 골라 주세요.'); return; }
+        const names = {};
+        members.forEach((uid) => { names[uid] = (allUsers[uid] || {}).name || ''; });
+        make.disabled = true;
+        try {
+          const res = await C.ontalk.forceCreate({ name: $('#otForceName').value, members, names });
+          U.toast(res.failed.length ? '채팅방을 만들었습니다. 일부 참여자 목록 갱신은 실패했습니다.' : '채팅방을 강제 개설했습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) { make.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    }
+  }
+
+  function otReasonDialog(kind, roomId, host) {
+    const titles = { suspend: '채팅방 중지', resume: '중지 해제', delete: '채팅방 삭제' };
+    const phrases = { suspend: '중지하면 참여자 모두가 사유를 보고, 대화를 보낼 수 없습니다.', resume: '다시 대화할 수 있게 됩니다.', delete: '삭제한 방은 목록에서 「삭제됨」으로 남고 대화 내용은 보존됩니다. (복구는 관리자만)' };
+    const confirmText = { suspend: '중지', resume: '해제', delete: '삭제' }[kind];
+    U.modal({
+      title: titles[kind],
+      body: `<p class="muted small" style="margin-bottom:12px">${phrases[kind]}</p>
+        <div class="form-grid">
+          <div class="field"><label>사유 (참여자에게 그대로 보입니다) *</label>
+            <input class="input" id="otWhy" maxlength="190" placeholder="${kind === 'delete' ? '예: 부적절한 대화' : kind === 'resume' ? '예: 정리 완료' : '예: 시험 기간 정리'}" /></div>
+          <p class="form-error" id="otWhyErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        { label: confirmText, className: 'btn-primary', close: false, onClick: async (box, close) => {
+          const why = box.querySelector('#otWhy').value.trim();
+          if (!why) { box.querySelector('#otWhyErr').textContent = '사유를 입력해 주세요.'; return false; }
+          const status = kind === 'suspend' ? 'suspended' : kind === 'resume' ? 'active' : 'deleted';
+          try {
+            await C.ontalk.setState(roomId, status, why);
+            close();
+            U.toast(kind === 'suspend' ? '채팅방을 중지했습니다.' : kind === 'resume' ? '채팅방을 다시 열었습니다.' : '채팅방을 삭제했습니다.', 'ok');
+            goTo('ontalk');
+          } catch (e) { box.querySelector('#otWhyErr').textContent = SOP.friendlyError(e); return false; }
+        } },
+      ],
+    });
+  }
+
+  function otTimeoutDialog(roomId, host) {
+    U.modal({
+      title: '채팅방 타임아웃',
+      body: `<p class="muted small" style="margin-bottom:12px">지정한 시간 동안 그 방에서 메시지를 주고받을 수 없습니다. (규칙에서도 거부됩니다)</p>
+        <div class="form-grid">
+          <div class="field"><label>시간</label>
+            <select class="select" id="otToMin">
+              <option value="10">10분</option><option value="30" selected>30분</option>
+              <option value="60">1시간</option><option value="360">6시간</option>
+              <option value="1440">24시간</option><option value="0">타임아웃 해제</option>
+            </select></div>
+          <div class="field"><label>사유 (타임아웃일 때 필수)</label><input class="input" id="otToReason" maxlength="120" placeholder="예: 정리 시간" /></div>
+          <p class="form-error" id="otToErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        { label: '적용', className: 'btn-primary', close: false, onClick: async (box, close) => {
+          try {
+            await C.ontalk.setTimeout(roomId, Number(box.querySelector('#otToMin').value), box.querySelector('#otToReason').value.trim());
+            close(); U.toast('타임아웃을 적용했습니다.', 'ok'); goTo('ontalk');
+          } catch (e) { box.querySelector('#otToErr').textContent = SOP.friendlyError(e); return false; }
+        } },
+      ],
+    });
+  }
+
   /* ══ timetable settings ═════════════════════════════════════════════ */
+
   async function renderTimetableSettings(host) {
     await C.loadSettings();
     const st = C.settings();

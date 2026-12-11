@@ -271,3 +271,13 @@ html[data-theme="dark"] .msg.mine .bubble { color: #1B120C; }
 .quick .ico { font-size: 19px; }
 .quick .t { font-weight: 700; font-size: 13.4px; }
 .quick .s { font-size: 11.5px; color: var(--muted); }
+
+/* ── ON톡 (승인제 메신저) ───────────────────────────────────────────────── */
+.ontalk-room { padding: 15px 17px; }
+.ontalk-room.is-deleted { opacity: .62; }
+.ontalk-room .ontalk-reason { color: var(--danger); }
+.ontalk-invite-banner { border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.ontalk-id-row { gap: 8px; align-items: center; }
+.ontalk-shell { height: min(58vh, 560px); }
+.ontalk-shell .chat-log { min-height: 220px; }
+#otBanner[hidden] { display: none; }

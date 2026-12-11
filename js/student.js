@@ -404,7 +404,7 @@
 
   function watchApprovalStatus(user) {
     if (!user || !store) return;
-    approvalUnsub = store.db.watch('/users/' + user.uid + '/status', (val) => {
+    approvalUnsub = store.db.watch('/users/' + user.uid + '/status', async (val) => {
       if (!S().user || S().user.uid !== user.uid) return;
       const next = C.profileStatus({ status: val });
       if (next === 'approved' && S().profile) {
@@ -413,7 +413,10 @@
         U.toast('승인되었습니다. 환영합니다!', 'ok');
         enterApp(user);
       } else if (next === 'rejected') {
+        if (S().profile && S().profile.status === 'rejected') return; // 이미 거절 화면
         if (S().profile) S().profile.status = 'rejected';
+        // 사유(rejectReason)는 프로필에서 오므로 한 번 다시 읽어 온다.
+        try { const fresh = await C.getProfile(user.uid); if (fresh) S().profile = fresh; } catch (e) {}
         showApprovalScreen(user);
       }
     });

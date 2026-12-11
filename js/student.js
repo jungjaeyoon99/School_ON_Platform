@@ -359,12 +359,12 @@
     const p = S().profile || {};
     const info = C.myStudentInfo();
     const school = C.settings().schoolName || cfg.defaultSchool;
-    const sidLabel = info ? `${info.studentId} · ${info.fullLabel}` : ((p && p.studentId) || '학번 미등록');
+    const sidLabel = info ? `${info.studentId}` : ((p && p.studentId) || '—');
     const meta = `
       <div class="approval-meta">
         <div><span class="k">학교</span><strong>${U.esc(school)}</strong></div>
         <div><span class="k">이름</span><strong>${U.esc(p.name || '학생')}</strong></div>
-        <div><span class="k">학번</span><strong class="mono">${U.esc(sidLabel)}</strong></div>
+        <div><span class="k">학번</span><strong class="mono">${U.esc(sidLabel)}</strong>${info ? `<span class="s">${U.esc(info.fullLabel)}</span>` : ''}</div>
       </div>`;
 
     if (status === 'rejected') {

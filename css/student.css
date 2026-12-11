@@ -27,6 +27,7 @@
 .approval-meta > div { display: flex; flex-direction: column; gap: 3px; }
 .approval-meta .k { font-size: 11px; color: var(--muted); letter-spacing: .04em; }
 .approval-meta strong { font-size: 13.5px; }
+.approval-meta .s { font-size: 11px; color: var(--muted); }
 .approval-note {
   font-size: 13px;
   line-height: 1.7;

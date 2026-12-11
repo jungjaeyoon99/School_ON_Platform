@@ -257,6 +257,11 @@
     chatStarted = false;
     if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
     $('#appRoot').hidden = true;
+    $('#headerNav').innerHTML = '';
+    $('#tabBar').innerHTML = '';
+    $('#userChip').hidden = true;
+    const na = $('#noticesAdminBtn');
+    if (na) na.hidden = true;
   }
 
   /* ══ chrome ══════════════════════════════════════════════════════════ */
@@ -613,7 +618,6 @@
       </div>
       <h3 style="font-size:${o.compact ? '16px' : '18px'}">${U.esc(n.title || '')}</h3>
       <div class="body">${U.esc(o.compact ? String(n.body || '').slice(0, 160) + (String(n.body || '').length > 160 ? '…' : '') : n.body || '')}</div>
-      ${o.compact ? `<button class="btn btn-sm btn-ghost" type="button" data-goto="notices">전체 보기 →</button>` : ''}
     </article>`;
   }
 

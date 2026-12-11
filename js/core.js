@@ -270,11 +270,11 @@
       setTimeout(() => this.flush(), 4000);
       this.check();
     },
-    async flush() {
+    async flush(force) {
       if (!state.user || isStaff()) return;
       const path = '/screenTime/' + state.user.uid + '/' + U.todayKey();
       const now = Date.now();
-      if (now - this._lastWrite < 3000) return;
+      if (!force && now - this._lastWrite < 3000) return;
       this._lastWrite = now;
       try {
         await state.store.db.update(path, {
@@ -303,7 +303,7 @@
       const next = Number(state.screen.extraMin || 0) + step;
       if (max && next > max) { U.toast(`자발적 추가는 최대 ${max}분까지 가능합니다.`); return false; }
       state.screen.extraMin = next;
-      await this.flush();
+      await this.flush(true);
       this.check();
       U.toast(`${step}분을 추가했습니다.`);
       return true;

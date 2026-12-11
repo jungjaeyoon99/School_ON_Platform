@@ -3,28 +3,35 @@
 > 공지 · 시간표 · 학급 스케줄 · 정보 공유 · 전학년 채팅 · 건의함 · 릴스를 한 곳에서.
 > 정적 사이트(GitHub Pages) + Firebase(Auth / Realtime Database) + FastAPI 시간표 API로 동작합니다.
 
-- **학생 포털**: `/` (예: `https://junggye.jjy0205.site`)
-- **관리자 콘솔**: `/admin/` (예: `https://junggye.jjy0205.site/admin`)
+- **학생 포털**: <https://junggye.jjy0205.site/>
+- **관리자 콘솔**: <https://junggye.jjy0205.site/admin/>
 - **저장소**: <https://github.com/jungjaeyoon99/School_ON_Platform>
+
+### 현재 연결 상태
+| 항목 | 상태 |
+| --- | --- |
+| GitHub Pages (`main` / root) | ✅ 배포됨 · HTTPS · `CNAME` = `junggye.jjy0205.site` |
+| Firebase 프로젝트 | ✅ `school-on-platform` (`firebase-config.js`에 연결됨) |
+| Firebase Auth 이메일/비밀번호 | ✅ 사용 설정 확인됨 |
+| Realtime Database | ✅ 생성됨 (익명 접근 차단 확인) |
+| 보안 규칙 게시 | ⬜ **콘솔에서 `database.rules.json` 게시 필요** |
+| 첫 관리자 지정 | ⬜ 콘솔에서 `roles/{UID} = "admin"` 추가 필요 |
+| 시간표 API (Render) | ⬜ `server/` 배포 후 `timetableApiUrl` 입력 |
+| Padlet 주소 | ⬜ 관리자 콘솔 → 설정에서 입력 |
 
 ---
 
-## 1. 미리보기 (설정 없이 바로 보기)
+## 1. 시작하기
 
-`firebase-config.js`가 아직 자리표시자이면 사이트는 **미리보기 모드**로 열립니다.
+이 사이트는 **실제 Firebase 프로젝트에 연결해서만** 동작합니다. 테스트·데모 모드는 없습니다.
 
-- 학생 포털: `index.html?demo=1` — 로그인 화면에서 역할(학생·학생회·부관리자·관리자)을 골라 둘러보기
-- 관리자 콘솔: `admin/index.html?demo=1`
-- 데모 계정(비밀번호 공통 `demo1234`):
-  | 역할 | 이메일 |
-  | --- | --- |
-  | 관리자 | `jiwoo@demo.school` |
-  | 부관리자 | `serin@demo.school` |
-  | 학생회 | `dohyun@demo.school` |
-  | 학생 | `minseo@demo.school` |
+1. `firebase-config.js`에 프로젝트 값이 있는지 확인 (현재 `school-on-platform` 연결됨)
+2. Firebase 콘솔 → Realtime Database → **규칙**에 `database.rules.json`을 붙여넣고 **게시**
+3. 첫 관리자 지정: 데이터 탭에서 `roles/{내 UID} = "admin"` 추가
+4. https://junggye.jjy0205.site 접속 → **회원가입**으로 학번 등록
 
-데모 데이터는 브라우저 `sessionStorage`에만 저장되고 실제 Firebase에는 아무것도 쓰지 않습니다.
-Firebase를 연결하면 자동으로 실제 모드로 전환됩니다.
+> `firebase-config.js`가 없거나 값이 비어 있으면 앱은 데이터에 접속하지 않고
+> "Firebase 설정이 없습니다" 구성 오류 화면만 표시합니다.
 
 ---
 
@@ -55,6 +62,7 @@ Firebase를 연결하면 자동으로 실제 모드로 전환됩니다.
 
 ### 권한 체계
 `admin > subadmin > studentcouncil > user`
+관리자(admin)의 활동·기록은 다른 관리자(부관리자·학생회)가 **조회·수정·삭제·제한할 수 없습니다.** 역할 변경은 Firebase Console에서만 가능합니다.
 
 | 기능 | 관리자 | 부관리자 | 학생회 | 학생 |
 | --- | :-: | :-: | :-: | :-: |
@@ -87,17 +95,23 @@ Firebase를 연결하면 자동으로 실제 모드로 전환됩니다.
 
 ## 4. 설치 (Firebase)
 
+> 이 저장소는 이미 `school-on-platform` 프로젝트에 연결되어 있습니다.
+> 아래는 새 프로젝트로 옮기거나 다시 설정할 때의 절차입니다.
+> Firebase 콘솔이 보여 주는 ESM(`import { initializeApp } …`) 코드는 이 앱에서 동작하지 않습니다.
+> `firebase-config.js`처럼 **`window.FIREBASE_CONFIG = { … }`** 형식으로 넣어야 합니다.
+
 1. <https://console.firebase.google.com> → 프로젝트 만들기
 2. **Authentication → Sign-in method → 이메일/비밀번호** 사용 설정
 3. **Realtime Database → 데이터베이스 만들기** (위치 `asia-southeast1` 권장)
 4. 프로젝트 설정 → 내 앱(웹) 추가 → 구성 값 복사
 5. `firebase-config.example.js`를 참고해 `firebase-config.js`를 채우기
 6. **Realtime Database → 규칙**에 `database.rules.json` 내용을 붙여넣고 **게시**
-7. **첫 관리자 지정**: Realtime Database → 데이터 탭에서 직접
+7. **관리자 지정**: Realtime Database → 데이터 탭에서 직접
    ```
    roles/{내 UID} = "admin"
    ```
-   (콘솔에서의 수동 쓰기는 규칙을 우회합니다. 이후 권한 변경은 관리자 콘솔에서.)
+   규칙상 `roles`는 앱(클라이언트)에서 쓸 수 없습니다. **관리자든 아니든 모든 역할 변경은
+   Firebase Console에서만** 이루어집니다. (콘솔의 수동 쓰기는 규칙을 우회합니다.)
 
 ### `firebase-config.js` 예시
 ```js
@@ -159,9 +173,8 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 ├── js/
 │   ├── util.js                 DOM·날짜·테마·토스트·모달
 │   ├── config.js               firebase-config → 런타임 설정, 기본값
-│   ├── store.js                데이터 계층 (Firebase / 데모 백엔드)
+│   ├── store.js                데이터 계층 (Firebase Auth + Realtime Database)
 │   ├── core.js                 세션·권한·설정·탭·스크린타임·접근기록·소프트삭제
-│   ├── demo-seed.js            미리보기용 데모 데이터
 │   ├── student.js              학생 포털 로직
 │   └── admin.js                관리자 콘솔 로직
 ├── firebase-config.js          실제 설정 (현재 자리표시자)
@@ -177,18 +190,25 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 ## 8. 보안 규칙 요약 (`database.rules.json`)
 
 - 루트 기본값은 읽기/쓰기 모두 거부, 노드별로만 허용
-- `roles`는 관리자만 변경, 값은 `admin|subadmin|studentcouncil`만 허용
+- `roles`는 **클라이언트에서 쓸 수 없음**(관리자 포함). Firebase Console에서만 변경 — 앱은 읽기만 합니다
 - `studentIds`는 **비어 있을 때 본인 UID로만** 1회 등록(중복 방지), 해제·재할당은 관리자·부관리자·학생회
+- `studentIds/{학번}` 단건 읽기는 가입 전 중복 확인을 위해 허용하지만, 목록은 로그인 사용자만
 - 공지·스케줄·정보·릴스·채팅은 **작성자 UID/역할을 함께 저장**하고, 작성 역할과 실제 역할이 일치해야 생성 가능(사칭 방지)
 - 수정·삭제는 `admin` 전체, `subadmin`은 관리자 글 제외, `studentcouncil`은 학생 글만, 작성자는 본인 글만
 - `suggestions/{uid}`는 본인과 운영진만 읽기, 답변은 운영진만
 - `messages`는 관리자만 전체 읽기, 수신자는 `/inbox/{uid}` 색인이 있을 때만 해당 쪽지 읽기
 - `access`는 **추가 전용**(수정·삭제 불가), 읽기는 관리자만
+- 관리자 기록 보호: `/access`, `/moderation`, `/screenTime`(전체), `/bans`(목록), 관리자 프로필은 **관리자만** 조회.
+  부관리자·학생회는 관리자 계정을 조회·시간제한·차단할 수 없고, 관리자가 만든 차단 기록도 볼 수 없습니다.
+- 관리자가 설정한 탭(`updatedByRole: admin`)은 부관리자가 바꿀 수 없고, `/settings/tabs` 상위 쓰기도 차단됩니다.
+- `ipBlocks`는 IP 차단 잠금 표시용 최소 정보만 로그인 사용자에게 공개하고, 상세 차단 기록은 관리자만 봅니다.
 - 탭 기능(`chat.send` 등)과 사용자별 차단(`blocks/chat_send`)을 **규칙에서도** 확인
 - 스크린타임·기간 한도·연간 학번 초기화·허용 학교는 관리자만 변경
 
-> 규칙은 `work/rules_sim` 방식의 식 평가기로 79개 시나리오를 확인했습니다.
-> 실제 배포 전에는 Firebase 콘솔의 **규칙 시뮬레이터**로 한 번 더 확인하는 것을 권장합니다.
+> 규칙은 식 평가기로 **110개 시나리오**(읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 등)를 확인했습니다.
+> 다만 이 저장소의 `database.rules.json`은 아직 Firebase에 **게시되지 않았습니다**.
+> 콘솔 → Realtime Database → 규칙에 붙여넣고 **게시**해야 가입·로그인 후 데이터가 저장됩니다.
+> 게시 후 콘솔의 **규칙 시뮬레이터**로 한 번 더 확인하는 것을 권장합니다.
 
 ---
 
@@ -199,9 +219,11 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 | 모든 요청이 `PERMISSION_DENIED` | `database.rules.json`을 **게시**했는지, 로그인했는지 |
 | 가입은 되는데 화면이 비어 있음 | Realtime Database가 만들어졌는지, `firebase-config.js`의 `databaseURL` |
 | 시간표가 안 나옴 | `server/` 배포 여부와 `SOP_ENDPOINTS.timetableApiUrl` |
-| 관리자 콘솔 접근 불가 | `roles/{UID} = "admin"` 값이 있는지 (대소문자 포함) |
+| 관리자 콘솔 접근 불가 | Firebase Console에서 `roles/{UID} = "admin"` 값이 있는지 (대소문자 포함) |
 | 학번 변경이 반영 안 됨 | 관리자 콘솔 → 학번 관리에서 **승인**했는지 |
 | 채팅 전송이 막힘 | 관리자 콘솔 → 탭 관리의 `메시지 보내기`, 또는 학생별 탭 제한 |
+| 로그인 후 빈 화면/권한 오류 | `database.rules.json`이 **게시**되었는지 확인 (게시 전에는 조회가 거부됩니다) |
+| "학번이 이미 다른 계정에 등록됨" | 관리자 콘솔 → 학번 관리에서 해당 학번을 조회해 **프로필 없는 계정**이면 인덱스 해제 |
 
 ---
 

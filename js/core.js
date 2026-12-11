@@ -24,7 +24,6 @@
 
   const state = {
     store: null,
-    mode: 'firebase',
     user: null,
     profile: null,
     role: 'user',
@@ -46,6 +45,20 @@
   }
   function mergeSettings(remote) {
     return deepMerge(JSON.parse(JSON.stringify(cfg.defaultSettings)), remote || {});
+  }
+
+  /* DB reads can hang when the database URL/rules are wrong — never leave the
+     sign-in flow waiting forever. */
+  function withTimeout(promise, ms, label) {
+    const wait = Number(ms || 12000);
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => setTimeout(() => {
+        const err = new Error(label || '데이터베이스 응답이 없습니다. 연결과 규칙을 확인해 주세요.');
+        err.code = 'timeout';
+        reject(err);
+      }, wait)),
+    ]);
   }
 
   /* ── settings access ─────────────────────────────────────────────────── */
@@ -127,8 +140,10 @@
   /* ── session ─────────────────────────────────────────────────────────── */
   async function loadSession(user) {
     state.user = user;
-    state.mode = state.store.mode;
-    const [profile, role] = await Promise.all([getProfile(user.uid), getRole(user.uid)]);
+    const [profile, role] = await Promise.all([
+      withTimeout(getProfile(user.uid), 12000, '계정 정보를 불러오지 못했습니다. Firebase 보안 규칙을 게시했는지 확인해 주세요.'),
+      withTimeout(getRole(user.uid), 12000),
+    ]);
     state.profile = profile;
     state.role = role;
     await loadSettings();
@@ -142,17 +157,16 @@
     const email = (user && user.email) || '';
     const base = {
       name: f.name || email.split('@')[0] || '학생',
-      studentId: f.studentId || '',
-      grade: f.grade || 0,
-      classNum: f.classNum || 0,
-      number: f.number || 0,
       email,
       createdAt: Date.now(),
-      blocks: {},
-      blockedTabs: {},
-      timeoutUntil: 0,
     };
-    await state.store.db.set('/users/' + user.uid, base);
+    if (f.studentId && /^[0-9]{5}$/.test(f.studentId)) {
+      base.studentId = f.studentId;
+      base.grade = f.grade || 0;
+      base.classNum = f.classNum || 0;
+      base.number = f.number || 0;
+    }
+    await withTimeout(state.store.db.set('/users/' + user.uid, base), 12000, '프로필을 저장하지 못했습니다. Firebase 보안 규칙을 확인해 주세요.');
     state.profile = base;
     return base;
   }
@@ -164,11 +178,12 @@
     const now = Date.now();
     const uid = state.user.uid;
     const info = myStudentInfo();
+    const safeGet = (path) => withTimeout(state.store.db.get(path), 8000).catch(() => null);
     try {
       const [banUid, banIp, restrictions] = await Promise.all([
-        state.store.db.get('/bans/uid/' + uid),
-        state.ip && state.ip !== 'unknown' ? state.store.db.get('/bans/ip/' + ipKey(state.ip)) : null,
-        state.store.db.get('/restrictions'),
+        safeGet('/bans/uid/' + uid),
+        state.ip && state.ip !== 'unknown' ? safeGet('/ipBlocks/' + ipKey(state.ip)) : null,
+        safeGet('/restrictions'),
       ]);
       const until = (b) => (b ? (b.until || 0) : 0);
       const activeBan = (b) => b && (until(b) === 0 || until(b) > now);
@@ -363,7 +378,9 @@
     async banIp(ip, minutes, reason) {
       if (!canActOn('user', 'ipBan')) throw new Error('IP 차단은 관리자·부관리자만 가능합니다.');
       const until = Number(minutes) > 0 ? Date.now() + Number(minutes) * 60000 : 0;
-      await state.store.db.set('/bans/ip/' + ipKey(ip), {
+      const key = ipKey(ip);
+      await state.store.db.set('/ipBlocks/' + key, { until, reason: reason || '', at: Date.now() });
+      await state.store.db.set('/bans/ip/' + key, {
         ip, until, reason: reason || '', by: state.user.uid, byRole: state.role, at: Date.now(),
       });
       await this.audit('banIp', '/bans/ip/' + ipKey(ip), { minutes, reason });
@@ -382,10 +399,13 @@
         throw new Error('상위 권한이 차단한 IP는 해제할 수 없습니다.');
       }
       await state.store.db.remove('/bans/ip/' + ipKey(ip));
+      await state.store.db.remove('/ipBlocks/' + ipKey(ip)).catch(() => {});
       await this.audit('unbanIp', '/bans/ip/' + ipKey(ip), {});
     },
     async clearTimeout(uid) {
       if (!isStaff()) throw new Error('권한이 없습니다.');
+      const targetRole = await getRole(uid);
+      if (rank(state.role) <= rank(targetRole)) throw new Error('상위 권한 사용자의 제한은 해제할 수 없습니다.');
       await state.store.db.update('/users/' + uid, { timeoutUntil: 0, timeoutReason: '' });
       await this.audit('clearTimeout', '/users/' + uid, {});
     },
@@ -426,14 +446,6 @@
       }));
       return list.filter(Boolean).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     }
-    // Demo / legacy fallback
-    if (state.mode === 'demo') {
-      const all = (await db.get('/messages')) || {};
-      return Object.keys(all)
-        .map((k) => ({ key: k, ...(all[k] || {}) }))
-        .filter(messageTargetsMe)
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    }
     return [];
   }
   async function markMessageRead(key) {
@@ -444,7 +456,6 @@
   /* ── boot ────────────────────────────────────────────────────────────── */
   function initStore() {
     state.store = SOP.createStore();
-    state.mode = state.store.mode;
     return state.store;
   }
 
@@ -452,7 +463,7 @@
     TABS, state, initStore, mergeSettings, settings, tabConf, tabEnabled, featureEnabled, visibleTabs,
     rank, isStaff, isAdmin, canModerateAuthor, canActOn, roleBadge, avatarHtml,
     myStudentInfo, getRole, getProfile, getUserByStudentId, loadSettings, loadSession, ensureProfile,
-    guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod,
+    guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod, withTimeout,
     messageTargetsMe, myMessages, markMessageRead,
     sortBy: U.sortBy,
   };

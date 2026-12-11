@@ -31,17 +31,6 @@
     SOP.theme.init();
     SOP.theme.bind();
 
-    if (!cfg.isConfigured) {
-      const banner = $('#setupBanner');
-      if (banner) {
-        banner.hidden = false;
-        banner.querySelector('.grow').innerHTML =
-          '⚙️ Firebase가 아직 연결되지 않았습니다. <code>firebase-config.js</code>에 프로젝트 설정을 넣으면 실제 데이터로 동작하고, 지금은 <strong>미리보기 모드</strong>로 실행됩니다.';
-        const demoBtn = $('#setupDemoBtn');
-        if (demoBtn) demoBtn.hidden = true;
-      }
-    }
-
     bindAuthUi();
     bindGlobalUi();
 
@@ -53,9 +42,15 @@
     }
 
     const footer = $('#footerMode');
-    if (footer) footer.textContent = store.mode === 'demo' ? '미리보기 모드 (데모 데이터)' : 'Firebase 연결됨';
+    if (footer) footer.textContent = `Firebase 연결됨 · ${cfg.firebase.projectId || ''}`;
 
     store.auth.onChange(handleAuth);
+
+    window.addEventListener('unhandledrejection', (e) => {
+      console.error('[중계온] 처리되지 않은 오류', e.reason);
+      const msg = SOP.friendlyError(e.reason);
+      if (msg) U.toast(msg);
+    });
 
     window.addEventListener('hashchange', () => {
       const key = location.hash.replace('#', '');
@@ -119,30 +114,56 @@
       if (password.length < 6) { errEl.textContent = '비밀번호는 6자 이상이어야 합니다.'; return; }
 
       btn.disabled = true; btn.textContent = '가입 중…';
+      const profile = {
+        name, studentId: info.studentId,
+        grade: info.grade, classNum: info.classNum, number: info.number,
+        email, createdAt: Date.now(),
+      };
+      signupWait = { profile };
+      let user = null;
       try {
-        const existing = await store.db.get('/studentIds/' + info.studentId);
-        if (existing) {
-          errEl.textContent = `학번 ${info.studentId}은(는) 이미 등록되어 있습니다. 관리자에게 문의해 주세요.`;
-          return;
-        }
-        const profile = {
-          name, studentId: info.studentId,
-          grade: info.grade, classNum: info.classNum, number: info.number,
-          email, createdAt: Date.now(), blocks: {}, blockedTabs: {}, timeoutUntil: 0,
-        };
-        signupWait = { profile };
-        const user = await store.auth.signUp(email, password);
-        signupWait.uid = user.uid;
-        try {
-          await store.db.set('/studentIds/' + info.studentId, user.uid);
-        } catch (err) {
-          await store.db.update('/users/' + user.uid, { studentIdError: 'duplicate-or-denied' });
-          throw new Error('학번 등록에 실패했습니다. 이미 사용 중인 학번인지 확인해 주세요.');
-        }
-        await store.db.set('/users/' + user.uid, profile);
-      } catch (err) {
-        errEl.textContent = SOP.friendlyError(err);
+        user = await store.auth.signUp(email, password);
+      } catch (authErr) {
         signupWait = null;
+        btn.disabled = false; btn.textContent = '학번으로 가입하기';
+        if (authErr && authErr.code === 'auth/email-already-in-use') {
+          errEl.innerHTML = '이미 가입된 이메일입니다. <strong>로그인</strong>하면 학번 등록을 이어서 할 수 있습니다.';
+          $('#loginEmail').value = email;
+          const loginTab = document.querySelector('[data-auth-tab="login"]');
+          if (loginTab) loginTab.click();
+        } else if (authErr && authErr.code === 'auth/operation-not-allowed') {
+          errEl.textContent = 'Firebase 콘솔에서 이메일/비밀번호 로그인을 사용 설정해 주세요.';
+        } else {
+          errEl.textContent = SOP.friendlyError(authErr);
+        }
+        return;
+      }
+
+      signupWait.uid = user.uid;
+      let indexOk = false;
+      try {
+        await store.db.set('/studentIds/' + info.studentId, user.uid);
+        indexOk = true;
+        await store.db.set('/users/' + user.uid, profile);
+        errEl.textContent = '';
+      } catch (writeErr) {
+        const owner = await store.db.get('/studentIds/' + info.studentId).catch(() => null);
+        const permission = /permission_denied/i.test(String(writeErr && writeErr.message)) || (writeErr && (writeErr.code === 'PERMISSION_DENIED' || writeErr.code === 'auth/permission-denied'));
+        if (owner && owner !== user.uid) {
+          errEl.innerHTML = `학번 ${info.studentId}은(는) 이미 다른 계정에 등록되어 있습니다.<br/>` +
+            '관리자에게 학번 정리를 요청하거나, 로그인 후 다른 학번으로 등록해 주세요.';
+        } else if (permission) {
+          errEl.innerHTML = '가입은 되었지만 데이터베이스에 저장하지 못했습니다.<br/>' +
+            '<strong>Firebase Console → Realtime Database → 규칙</strong>에 <code>database.rules.json</code>을 게시했는지 확인해 주세요.';
+        } else {
+          errEl.textContent = `가입은 되었지만 학번·프로필 저장에 실패했습니다. ${SOP.friendlyError(writeErr)}`;
+        }
+        // 인증 계정은 만들어졌으므로, 저장 실패 시 세션을 정리하고 로그인 화면에서 안내한다.
+        if (!indexOk) {
+          signupWait = null;
+          await store.auth.signOut().catch(() => {});
+          errEl.innerHTML += '<br/>계정은 생성되었습니다. <strong>로그인</strong>하면 학번 등록을 이어서 할 수 있습니다.';
+        }
       } finally {
         btn.disabled = false; btn.textContent = '학번으로 가입하기';
       }
@@ -193,19 +214,31 @@
   function showAuth() {
     $('#authScreen').hidden = false;
     $('#appRoot').hidden = true;
-    const demoBox = $('#demoBox');
-    if (demoBox) demoBox.hidden = !(store && store.mode === 'demo');
-    if (store && store.mode === 'demo' && !demoBox.dataset.bound) {
-      demoBox.dataset.bound = '1';
-      $$('[data-demo-role]', demoBox).forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          try { await store.auth.signInAs(btn.dataset.demoRole); }
-          catch (err) { U.toast(SOP.friendlyError(err)); }
-          btn.disabled = false;
-        });
-      });
-    }
+  }
+
+  let authBusy = false;
+
+  function setAuthError(message) {
+    const el = $('#loginError');
+    if (el) el.textContent = message || '';
+    const el2 = $('#signupError');
+    if (el2 && message) el2.textContent = message;
+  }
+
+  function showAuthFailure(err, expectedUser) {
+    const message = SOP.friendlyError(err);
+    console.error('[중계온] 로그인 처리 실패', err);
+    teardown();
+    showAuth();
+    setAuthError(message);
+    // 로그인은 되었지만 데이터 접근이 실패한 경우, 세션을 정리해 로그인 화면을 다시 쓸 수 있게 한다.
+    const current = store && store.auth.currentUser();
+    if (current && (!expectedUser || current.uid === expectedUser.uid)) store.auth.signOut().catch(() => {});
+  }
+
+  function sessionStillValid(user) {
+    const current = store && store.auth.currentUser();
+    return !!current && !!user && current.uid === user.uid;
   }
 
   async function handleAuth(user) {
@@ -216,39 +249,47 @@
       hideLock();
       return;
     }
+    if (authBusy) return;
+    authBusy = true;
     try {
+      // 성공 전에는 로그인 화면을 유지한다 (실패 시 빈 화면이 되지 않도록).
+      showAuth();
+      setAuthError('');
       await C.loadSession(user);
+      if (!sessionStillValid(user)) return;
+      if (!S().profile) {
+        await C.ensureProfile(user, signupWait && signupWait.profile);
+      } else if (signupWait && signupWait.profile) {
+        // signup form's profile write may still be in flight — make sure it lands
+        await store.db.set('/users/' + user.uid, signupWait.profile).catch(() => {});
+        S().profile = signupWait.profile;
+      }
+      signupWait = null;
+
+      renderChrome();
+      await C.fetchIp();
+      C.logAccess(location.pathname).catch(() => {});
+
+      const lock = await C.guard();
+      if (!sessionStillValid(user)) return;
+      if (lock) { showGuardLock(lock); return; }
+      hideLock();
+
+      $('#authScreen').hidden = true;
+      $('#appRoot').hidden = false;
+
+      const key = location.hash.replace('#', '');
+      switchTab(key && C.TABS.some((t) => t.key === key) ? key : 'home', { fromHash: true });
+
+      startScreenTime();
+      if (S().profile && !S().profile.studentId) openProfileSetup();
+      maybeAnnualReset();
     } catch (err) {
-      showFatal(SOP.friendlyError(err));
-      return;
+      if (sessionStillValid(user)) showAuthFailure(err, user);
+      else { teardown(); showAuth(); }
+    } finally {
+      authBusy = false;
     }
-    if (!S().profile) {
-      await C.ensureProfile(user, signupWait && signupWait.profile);
-    } else if (signupWait && signupWait.profile) {
-      // signup form's profile write may still be in flight — make sure it lands
-      await store.db.set('/users/' + user.uid, signupWait.profile).catch(() => {});
-      S().profile = signupWait.profile;
-    }
-    signupWait = null;
-
-    $('#authScreen').hidden = true;
-    renderChrome();
-
-    await C.fetchIp();
-    C.logAccess(location.pathname).catch(() => {});
-
-    const lock = await C.guard();
-    if (lock) { showGuardLock(lock); return; }
-    hideLock();
-
-    $('#appRoot').hidden = false;
-
-    const key = location.hash.replace('#', '');
-    switchTab(key && C.TABS.some((t) => t.key === key) ? key : 'home', { fromHash: true });
-
-    startScreenTime();
-    if (S().profile && !S().profile.studentId) openProfileSetup();
-    maybeAnnualReset();
   }
 
   function teardown() {

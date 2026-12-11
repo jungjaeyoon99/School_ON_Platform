@@ -27,8 +27,6 @@
     appId: raw.appId || '',
   };
 
-  const params = new URLSearchParams(location.search);
-  const demoRequested = params.get('demo') === '1' || params.get('demo') === 'true';
   const isConfigured = !!(
     !looksPlaceholder(firebaseConfig.apiKey) &&
     !looksPlaceholder(firebaseConfig.databaseURL) &&
@@ -38,13 +36,12 @@
   SOP.config = {
     firebase: firebaseConfig,
     isConfigured,
-    demo: !isConfigured || demoRequested,
-    demoForced: demoRequested,
     timetableApiUrl: String(endpoints.timetableApiUrl || '').replace(/\/+$/, ''),
     padletUrl: endpoints.padletUrl || 'https://padlet.com',
     defaultSchool: endpoints.defaultSchool || '중계중학교',
     appName: '중계 온',
     versionClient: '2.0.0',
+    configError: 'Firebase 설정이 없습니다. firebase-config.js에 프로젝트 값을 넣고 다시 불러와 주세요.',
 
     /* Defaults used before /settings exists and as fallbacks */
     defaultSettings: {

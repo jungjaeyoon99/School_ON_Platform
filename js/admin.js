@@ -27,7 +27,7 @@
     { key: 'accounts', label: '계정 조회', icon: '👥', roles: ['admin'], desc: '계정 목록·역할', render: renderAccounts },
     { key: 'reels', label: '릴스 도메인', icon: '🎬', roles: ['admin'], desc: '허용 도메인 관리', render: renderReels },
     { key: 'screentime', label: '스크린타임', icon: '⏱️', roles: ['admin'], desc: '이용 한도·기간 제한', render: renderScreenTime },
-    { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin', 'subadmin'], desc: '학교·링크 설정', render: renderSettings },
+    { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin'], desc: '학교·링크 설정', render: renderSettings },
   ];
 
   document.addEventListener('DOMContentLoaded', boot);
@@ -79,27 +79,14 @@
           <div class="row" style="justify-content:center;margin-top:18px;gap:8px;flex-wrap:wrap">
             ${withLogin ? '<a class="btn btn-primary" href="../">학생 포털에서 로그인</a>' : ''}
             <button class="btn btn-ghost" type="button" id="denyRetry">다시 확인</button>
+            ${store && store.auth.currentUser() ? '<button class="btn btn-ghost" type="button" id="denyLogout">로그아웃</button>' : ''}
           </div>
-          ${store && store.mode === 'demo' ? `<div class="demo-box" style="text-align:left">
-            <p>🔎 미리보기 모드 — 운영 역할로 바로 둘러보기</p>
-            <div class="demo-roles">
-              <button type="button" class="btn btn-ghost" data-admin-demo="studentcouncil">학생회 · 윤도현</button>
-              <button type="button" class="btn btn-ghost" data-admin-demo="subadmin">부관리자 · 오세린</button>
-              <button type="button" class="btn btn-ghost" data-admin-demo="admin">관리자 · 한지우</button>
-            </div>
-          </div>` : ''}
         </div>
       </div>`;
     const retry = $('#denyRetry');
     if (retry) retry.onclick = () => location.reload();
-    $$('[data-admin-demo]').forEach((btn) => {
-      btn.onclick = async () => {
-        btn.disabled = true;
-        try { await store.auth.signInAs(btn.dataset.adminDemo); }
-        catch (e) { U.toast(SOP.friendlyError(e)); }
-        btn.disabled = false;
-      };
-    });
+    const logout = $('#denyLogout');
+    if (logout) logout.onclick = () => store.auth.signOut().catch(() => {});
   }
 
   function showShell() {
@@ -215,7 +202,7 @@
 
     let html = panelHead('개요', `${U.roleLabel(S().role)} 권한 · ${S().profile.name || ''}님`);
     html += `<div class="stat-row">
-      ${stat('전체 계정', String(users.length), '등록된 학생·교직원', 'lav')}
+      ${C.isAdmin() ? stat('전체 계정', String(users.length), '등록된 학생·교직원', 'lav') : ''}
       ${stat('게시 중 공지', String(noticeList.length), '삭제 제외')}
       ${stat('미답변 건의', String(openSug.length), openSug.length ? '학생회 확인 필요' : '모두 답변 완료', openSug.length ? 'accent' : 'sage')}
       ${C.isAdmin() ? stat('오늘 접속', String(todayAccess.length), '페이지 방문 기록', 'sage') : ''}
@@ -241,7 +228,8 @@
             ].map((r) => `<tr><td>${r[0]}</td>${[1, 2, 3, 4].map((i) => `<td class="${r[i] ? 'yes' : 'no'}">${r[i] ? 'O' : '—'}</td>`).join('')}</tr>`).join('')}
           </tbody>
         </table>
-        <p class="hint" style="margin-top:10px">낮은 권한은 높은 권한의 글·메시지를 수정·삭제할 수 없습니다. 모든 삭제는 소프트 삭제로 기록됩니다.</p>
+        <p class="hint" style="margin-top:10px">낮은 권한은 높은 권한의 글·메시지를 수정·삭제·제한할 수 없고, 관리자의 기록(접속·차단·감사 로그)은 관리자만 볼 수 있습니다.
+        역할(roles)은 앱에서 바꿀 수 없으며 Firebase Console에서만 변경합니다. 모든 삭제는 소프트 삭제로 기록됩니다.</p>
       </div>
       <div class="admin-card">
         <h3>최근 접속 ${C.isAdmin() ? '' : ''}</h3>
@@ -377,7 +365,8 @@
           ${rows.map((t) => {
             const conf = tabs[t.key] || { enabled: true };
             const enabled = conf.enabled !== false;
-            const adminLock = conf.disabledByRole === 'admin' && S().role !== 'admin';
+            const adminTaken = conf.updatedByRole === 'admin' && S().role !== 'admin';
+            const adminLock = (conf.disabledByRole === 'admin' && S().role !== 'admin') || adminTaken;
             const features = ['schedule', 'info', 'chat', 'reels'].includes(t.key);
             return `<div class="row-item" style="flex-wrap:wrap">
               <span style="font-size:17px">${t.icon}</span>
@@ -386,7 +375,7 @@
               ${features ? `<div class="pill-row" style="gap:10px">
                 ${t.key === 'chat' ? featureToggle(t.key, 'send', '메시지 보내기', conf) : featureToggle(t.key, 'write', '쓰기', conf)}
               </div>` : ''}
-              <label class="switch" title="${adminLock ? '관리자가 끈 탭은 관리자만 켤 수 있습니다.' : ''}">
+              <label class="switch" title="${adminLock ? '관리자가 설정한 탭은 관리자만 바꿀 수 있습니다.' : ''}">
                 <input type="checkbox" data-tab-toggle="${t.key}" aria-label="${U.escAttr(t.label)} 탭 사용" ${enabled ? 'checked' : ''} ${adminLock ? 'disabled' : ''} />
                 <span></span>
               </label>
@@ -401,14 +390,20 @@
         const key = input.dataset.tabToggle;
         const conf = tabs[key] || {};
         const enable = input.checked;
-        if (enable && conf.disabledByRole === 'admin' && S().role !== 'admin') {
-          input.checked = false;
-          U.toast('관리자가 끈 탭은 관리자만 다시 켤 수 있습니다.');
+        if (S().role !== 'admin' && (conf.updatedByRole === 'admin' || (enable && conf.disabledByRole === 'admin'))) {
+          input.checked = !enable;
+          U.toast('관리자가 설정한 탭은 관리자만 바꿀 수 있습니다.');
           return;
         }
         try {
-          if (enable) await store.db.update('/settings/tabs/' + key, { enabled: true, disabledBy: null, disabledByRole: null, disabledAt: null });
-          else await store.db.update('/settings/tabs/' + key, { enabled: false, disabledBy: S().user.uid, disabledByRole: S().role, disabledAt: Date.now() });
+          if (enable) await store.db.update('/settings/tabs/' + key, {
+            enabled: true, disabledBy: null, disabledByRole: null, disabledAt: null,
+            updatedBy: S().user.uid, updatedByRole: S().role, updatedAt: Date.now(),
+          });
+          else await store.db.update('/settings/tabs/' + key, {
+            enabled: false, disabledBy: S().user.uid, disabledByRole: S().role, disabledAt: Date.now(),
+            updatedBy: S().user.uid, updatedByRole: S().role, updatedAt: Date.now(),
+          });
           await C.loadSettings();
           U.toast(enable ? '탭을 켰습니다.' : '탭을 껐습니다.', 'ok');
           renderTabs(host);
@@ -421,6 +416,7 @@
         const [tab, feature] = input.dataset.featureToggle.split(':');
         try {
           await store.db.update('/settings/tabs/' + tab + '/features', { [feature]: input.checked });
+          await store.db.update('/settings/tabs/' + tab, { updatedBy: S().user.uid, updatedByRole: S().role, updatedAt: Date.now() });
           await C.loadSettings();
           U.toast('기능 설정을 저장했습니다.', 'ok');
         } catch (e) { input.checked = !input.checked; U.toast(SOP.friendlyError(e)); }
@@ -488,9 +484,22 @@
       if (!/^\d{5}$/.test(sid)) { box.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
       const uid = await store.db.get('/studentIds/' + sid);
       if (!uid) { box.innerHTML = '<p class="hint">해당 학번으로 등록된 계정이 없습니다.</p>'; return; }
-      const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+      let profile = allUsers[uid];
+      if (!profile) {
+        try { profile = await store.db.get('/users/' + uid); }
+        catch (e) { box.innerHTML = '<p class="hint">이 계정은 조회 권한이 없습니다. (관리자 계정은 관리자만 조회할 수 있습니다.)</p>'; return; }
+      }
       const role = roleOf(uid);
+      if (role === 'admin' && !C.isAdmin()) {
+        box.innerHTML = '<p class="hint">관리자 계정은 관리자만 조회할 수 있습니다.</p>';
+        return;
+      }
+      const orphan = !profile || Object.keys(profile).length === 0 || !profile.name;
+      profile = profile || {};
       box.innerHTML = userCard(uid, profile, role) + `
+        ${orphan ? `<p class="form-note" style="margin-top:8px">이 학번은 <strong>프로필이 없는 계정</strong>에 연결되어 있습니다. (가입이 중간에 실패했거나 탈퇴한 계정)
+          필요하면 인덱스를 해제해 다시 가입할 수 있게 해 주세요.</p>
+          ${canEdit ? '<button class="btn btn-sm btn-danger" type="button" id="sidRelease" style="margin-top:8px">학번 인덱스 해제</button>' : ''}` : ''}
         ${canEdit ? `<div class="field" style="margin-top:10px"><label>학번 수정 (관리자·부관리자)</label>
           <div class="sid-lookup"><input class="input" id="sidEdit" maxlength="5" value="${U.escAttr(profile.studentId || '')}" />
           <button class="btn btn-sm btn-primary" type="button" id="sidEditBtn">저장</button></div></div>` : ''}`;
@@ -500,6 +509,20 @@
             await updateStudentId(uid, profile.studentId, $('#sidEdit').value.trim(), 'manual');
             await refreshUsers();
             U.toast('학번을 수정했습니다.', 'ok');
+            doLookup();
+          } catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+        const release = $('#sidRelease');
+        if (release) release.onclick = async () => {
+          const ok = await U.confirmDialog({
+            title: '학번 인덱스를 해제할까요?',
+            message: `${sid} → ${uid} 연결을 삭제합니다. 이 학번으로 다시 가입할 수 있게 됩니다.`,
+            confirmText: '해제', danger: true,
+          });
+          if (!ok) return;
+          try {
+            await store.db.remove('/studentIds/' + sid);
+            U.toast('학번 인덱스를 해제했습니다.', 'ok');
             doLookup();
           } catch (e) { U.toast(SOP.friendlyError(e)); }
         };
@@ -542,6 +565,7 @@
         const uid = btn.dataset.reqApprove;
         const req = requests.find((r) => r.uid === uid);
         if (!req) return;
+        if (roleOf(uid) === 'admin' && !C.isAdmin()) { U.toast('관리자 계정의 학번은 관리자만 변경할 수 있습니다.'); return; }
         try {
           const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
           await updateStudentId(uid, profile.studentId, req.requestedId, 'request');
@@ -634,10 +658,10 @@
       </div>`;
     }
 
-    // bans
+    // bans — 목록은 관리자만 조회할 수 있습니다 (관리자의 차단 기록 보호).
     const uidBanEntries = Object.keys(bans.uid || {}).map((uid) => ({ uid, ...bans.uid[uid] }));
     const ipBanEntries = Object.keys(bans.ip || {}).map((k) => ({ key: k, ...bans.ip[k] }));
-    html += `<div class="admin-card">
+    if (C.isAdmin()) html += `<div class="admin-card">
       <h3>차단 목록</h3>
       ${uidBanEntries.length + ipBanEntries.length ? `<div class="list" style="gap:8px">
         ${uidBanEntries.map((b) => `<div class="row-item">
@@ -681,12 +705,21 @@
       if (!/^\d{5}$/.test(sid)) { box.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
       const uid = await store.db.get('/studentIds/' + sid);
       if (!uid) { box.innerHTML = '<p class="hint">등록된 계정이 없습니다.</p>'; return; }
-      const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+      let profile = allUsers[uid];
+      if (!profile) {
+        try { profile = await store.db.get('/users/' + uid); }
+        catch (e) { box.innerHTML = '<p class="hint">이 계정은 조회 권한이 없습니다. (관리자 계정은 관리자만 조회할 수 있습니다.)</p>'; return; }
+      }
       const role = roleOf(uid);
+      if (role === 'admin' && !C.isAdmin()) {
+        box.innerHTML = '<p class="hint">관리자 계정은 관리자만 조회할 수 있습니다.</p>';
+        return;
+      }
+      profile = profile || {};
       const targetRank = C.rank(role);
       const canTime = C.canActOn(role, 'timeout');
       const canBanTarget = C.canActOn(role, 'ban');
-      const banRec = bans.uid && bans.uid[uid];
+      const banRec = (bans.uid && bans.uid[uid]) || await store.db.get('/bans/uid/' + uid).catch(() => null);
       box.innerHTML = userCard(uid, profile, role) + `
         <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
           ${profile.timeoutUntil > Date.now() ? `<span class="badge badge-danger">시간 제한 ~ ${U.esc(U.fmtDateTime(profile.timeoutUntil))}</span><button class="btn btn-sm btn-ghost" type="button" id="acClearTimeout">해제</button>` : ''}
@@ -1015,7 +1048,7 @@
     await refreshUsers();
     const users = Object.keys(allUsers).map((uid) => ({ uid, ...allUsers[uid] }));
     const grades = Array.from(new Set(users.map((u) => u.grade).filter((g) => g))).sort();
-    host.innerHTML = panelHead('계정 조회', '계정을 학년·반으로 필터링하고 역할을 관리합니다.') + `
+    host.innerHTML = panelHead('계정 조회', '계정을 학년·반으로 조회합니다. 역할(roles)은 읽기 전용이며 Firebase Console에서만 변경할 수 있습니다.') + `
       <div class="admin-card">
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <select class="select" id="accGrade" style="max-width:130px"><option value="">전체 학년</option>${grades.map((g) => `<option value="${g}">${g}학년</option>`).join('')}</select>
@@ -1039,37 +1072,17 @@
       }).sort((a, b) => String(a.grade).localeCompare(String(b.grade)) || String(a.classNum).localeCompare(String(b.classNum)) || String(a.number).localeCompare(String(b.number)));
       $('#accCount').textContent = `${filtered.length}명`;
       $('#accTable').innerHTML = table(
-        ['이름', '학번', '역할', '상태', '역할 변경'],
+        ['이름', '학번', '역할', '상태'],
         filtered.slice(0, 200).map((u) => {
           const role = roleOf(u.uid);
-          const banned = (role && false) || false;
           return `<tr>
             <td>${U.esc(u.name || '—')}</td>
             <td class="mono">${U.esc(u.studentId || '—')}</td>
             <td>${C.roleBadge(role)}</td>
             <td>${u.timeoutUntil > Date.now() ? '<span class="badge badge-danger">시간제한</span>' : '<span class="badge badge-green">정상</span>'}</td>
-            <td><select class="select" data-role-select="${U.escAttr(u.uid)}" style="padding:4px 26px 4px 8px;font-size:12px;max-width:110px">
-              ${['user', 'studentcouncil', 'subadmin', 'admin'].map((r) => `<option value="${r}" ${r === role ? 'selected' : ''}>${U.roleLabel(r)}</option>`).join('')}
-            </select></td>
           </tr>`;
         })
       );
-      $$('[data-role-select]').forEach((sel) => {
-        sel.onchange = async () => {
-          const uid = sel.dataset.roleSelect;
-          const role = sel.value;
-          if (uid === S().user.uid && role !== 'admin') {
-            const ok = await U.confirmDialog({ title: '내 관리자 권한을 해제할까요?', message: '해제하면 관리자 콘솔에 다시 접근할 수 없습니다.', confirmText: '해제', danger: true });
-            if (!ok) { sel.value = 'admin'; return; }
-          }
-          try {
-            if (role === 'user') await store.db.remove('/roles/' + uid);
-            else await store.db.set('/roles/' + uid, role);
-            allRoles[uid] = role;
-            U.toast(`${userLabel(uid)} → ${U.roleLabel(role)}`, 'ok');
-          } catch (e) { U.toast(SOP.friendlyError(e)); draw(); }
-        };
-      });
     }
     $('#accApply').onclick = draw;
     $('#accSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') draw(); });
@@ -1214,7 +1227,7 @@
         <div class="admin-card">
           <h3>연결 상태</h3>
           <div class="list" style="gap:6px">
-            <div class="row-item" style="padding:9px 11px"><div class="grow">데이터 백엔드</div><span class="badge ${store.mode === 'demo' ? 'badge-accent' : 'badge-green'}">${store.mode === 'demo' ? '미리보기(데모)' : 'Firebase RTDB'}</span></div>
+            <div class="row-item" style="padding:9px 11px"><div class="grow">데이터 백엔드</div><span class="badge badge-green">Firebase RTDB</span></div>
             <div class="row-item" style="padding:9px 11px"><div class="grow">프로젝트</div><span class="mono small">${U.esc(cfg.firebase.projectId || '—')}</span></div>
             <div class="row-item" style="padding:9px 11px"><div class="grow">시간표 API</div><span class="mono small">${U.esc(cfg.timetableApiUrl || '미설정')}</span></div>
           </div>

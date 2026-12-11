@@ -4,28 +4,25 @@
     ".write": false,
     "roles": {
       ".read": "auth != null",
-      "$uid": {
-        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
-        ".validate": "!newData.exists() || (newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
-      }
+      ".write": false
     },
     "users": {
-      ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')",
+      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')",
+        ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('roles').child($uid).val() !== 'admin'))",
+        ".write": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('roles').child($uid).val() !== 'admin'))",
         ".validate": "!newData.exists() || (newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length <= 40)",
         "timeoutUntil": {
-          ".validate": "root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil' || newData.val() === data.val()"
+          ".validate": "!data.exists() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || newData.val() === data.val()"
         },
         "timeoutReason": {
-          ".validate": "root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil' || newData.val() === data.val()"
+          ".validate": "!data.exists() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || newData.val() === data.val()"
         },
         "blocks": {
-          ".validate": "root.child('roles').child(auth.uid).val() === 'admin' || newData.val() === data.val()"
+          ".validate": "!data.exists() || root.child('roles').child(auth.uid).val() === 'admin' || newData.val() === data.val()"
         },
         "blockedTabs": {
-          ".validate": "root.child('roles').child(auth.uid).val() === 'admin' || newData.val() === data.val()"
+          ".validate": "!data.exists() || root.child('roles').child(auth.uid).val() === 'admin' || newData.val() === data.val()"
         },
         "studentId": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^[0-9]{5}$/) && (data.val() === newData.val() || (((!data.exists() || data.val() === '') && root.child('studentIds').child(newData.val()).val() === auth.uid)) || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('studentIds').child(newData.val()).val() === $uid)))"
@@ -45,7 +42,8 @@
       ".read": "auth != null",
       "$sid": {
         ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil' || (!data.exists() && newData.val() === auth.uid))",
-        ".validate": "!newData.exists() || (newData.isString() && newData.val().length > 5)"
+        ".validate": "!newData.exists() || (newData.isString() && newData.val().length > 5)",
+        ".read": true
       }
     },
     "studentIdRequests": {
@@ -134,24 +132,26 @@
       }
     },
     "moderation": {
-      ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')",
+      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "$id": {
         ".write": "auth != null && !data.exists() && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && newData.child('by').val() === auth.uid",
         ".validate": "newData.hasChildren(['type', 'by', 'at'])"
       }
     },
     "bans": {
-      ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')",
+      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "uid": {
         "$uid": {
           ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && (!data.exists() || data.child('byRole').val() !== 'admin') && (root.child('roles').child($uid).val() !== 'admin' && root.child('roles').child($uid).val() !== 'subadmin')))",
-          ".validate": "!newData.exists() || (newData.hasChildren(['by','byRole','at']) && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')))"
+          ".validate": "!newData.exists() || (newData.hasChildren(['by','byRole','at']) && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')))",
+          ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && data.child('byRole').val() !== 'admin'))"
         }
       },
       "ip": {
         "$ipkey": {
           ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && (!data.exists() || data.child('byRole').val() !== 'admin')))",
-          ".validate": "!newData.exists() || newData.hasChildren(['by', 'byRole', 'at'])"
+          ".validate": "!newData.exists() || newData.hasChildren(['by', 'byRole', 'at'])",
+          ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'"
         }
       }
     },
@@ -174,11 +174,11 @@
       ".read": "auth != null",
       ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "tabs": {
-        ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin')",
+        ".write": false,
         "$tab": {
-          ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && (newData.child('enabled').val() !== true || data.child('disabledByRole').val() !== 'admin')))",
+          ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('updatedByRole').val() !== 'admin' && (newData.child('enabled').val() !== true || data.child('disabledByRole').val() !== 'admin')))",
           "features": {
-            ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin')"
+            ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('tabs').child($tab).child('updatedByRole').val() !== 'admin'))"
           }
         }
       },
@@ -203,6 +203,12 @@
           ".write": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin')",
           ".validate": "!newData.exists() || (newData.child('seconds').isNumber() && newData.child('seconds').val() >= 0)"
         }
+      }
+    },
+    "ipBlocks": {
+      ".read": "auth != null",
+      "$ipkey": {
+        ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin')"
       }
     }
   }

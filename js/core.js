@@ -31,6 +31,7 @@
     ip: 'unknown',
     ready: false,
     screen: { seconds: 0, limitMin: 0, extraMin: 0, label: '', timer: null, locked: false },
+    approval: { unsub: null },
   };
 
   function isObj(v) { return v && typeof v === 'object' && !Array.isArray(v); }
@@ -43,6 +44,57 @@
     });
     return out;
   }
+  /* ── signup approval ─────────────────────────────────────────────────── */
+  /* 프로필에 status 가 없는 기존 계정은 모두 승인된 계정으로 본다(하위 호환). */
+  function profileStatus(profile) {
+    const s = profile && profile.status;
+    return s === 'pending' || s === 'rejected' ? s : 'approved';
+  }
+  function myStatus() { return profileStatus(state.profile); }
+  function isActiveAccount() { return !state.user || myStatus() === 'approved'; }
+
+  /* 승인 권한: admin 은 항상, subadmin·studentcouncil 은 관리자가 켠 토글에서만. */
+  function approvalToggles() {
+    const sa = settings().signupApproval || {};
+    return isObj(sa.roles) ? sa.roles : {};
+  }
+  function canApproveSignups(roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    if (role === 'subadmin' || role === 'studentcouncil') return approvalToggles()[role] === true;
+    return false;
+  }
+  function pendingUsers(users) {
+    return Object.keys(users || {})
+      .map((uid) => ({ uid, ...(users[uid] || {}) }))
+      .filter((u) => u.status === 'pending')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }
+
+  async function setSignupStatus(uid, status, extra) {
+    if (!state.user) throw new Error('로그인이 필요합니다.');
+    if (!canApproveSignups()) throw new Error('회원가입 승인 권한이 없습니다.');
+    if (!uid) throw new Error('대상 계정이 없습니다.');
+    if (status !== 'approved' && status !== 'rejected') throw new Error('잘못된 상태입니다.');
+    const now = Date.now();
+    const patch = Object.assign({
+      status,
+      statusUpdatedAt: now,
+      statusBy: state.user.uid,
+      statusByRole: state.role,
+    }, status === 'approved' ? { approvedAt: now, approvedBy: state.user.uid, approvedByRole: state.role } : {},
+       extra || {});
+    await state.store.db.update('/users/' + uid, patch);
+    try {
+      await state.store.db.push('/moderation', {
+        type: status === 'approved' ? 'signupApprove' : 'signupReject',
+        path: 'users/' + uid, by: state.user.uid, byRole: state.role, at: now,
+        detail: { status, reason: (extra && extra.rejectReason) || '' },
+      });
+    } catch (e) { /* 감사 기록 실패가 승인 자체를 막지 않는다 */ }
+    return patch;
+  }
+
   function mergeSettings(remote) {
     return deepMerge(JSON.parse(JSON.stringify(cfg.defaultSettings)), remote || {});
   }
@@ -159,6 +211,8 @@
       name: f.name || email.split('@')[0] || '학생',
       email,
       createdAt: Date.now(),
+      status: 'pending',
+      statusUpdatedAt: Date.now(),
     };
     if (f.studentId && /^[0-9]{5}$/.test(f.studentId)) {
       base.studentId = f.studentId;
@@ -276,14 +330,18 @@
       const tick = () => {
         if (document.hidden) return;
         state.screen.seconds += 10;
-        check();
+        this.check();
       };
+      if (this._timer) clearInterval(this._timer);
       this._timer = setInterval(tick, 10000);
       const flush = () => this.flush();
       document.addEventListener('visibilitychange', flush);
       window.addEventListener('beforeunload', flush);
       setTimeout(() => this.flush(), 4000);
       this.check();
+    },
+    stop() {
+      if (this._timer) { clearInterval(this._timer); this._timer = null; }
     },
     async flush(force) {
       if (!state.user || isStaff()) return;
@@ -465,6 +523,7 @@
     myStudentInfo, getRole, getProfile, getUserByStudentId, loadSettings, loadSession, ensureProfile,
     guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod, withTimeout,
     messageTargetsMe, myMessages, markMessageRead,
+    profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
     sortBy: U.sortBy,
   };
 })(window);

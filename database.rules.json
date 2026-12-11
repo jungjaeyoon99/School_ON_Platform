@@ -7,11 +7,11 @@
       ".write": false
     },
     "users": {
-      ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+      ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true))",
       "$uid": {
         ".read": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('roles').child($uid).val() !== 'admin'))",
         ".write": "auth != null && (auth.uid === $uid || root.child('roles').child(auth.uid).val() === 'admin' || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('roles').child($uid).val() !== 'admin'))",
-        ".validate": "!newData.exists() || (newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length <= 40)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['name']) && newData.child('name').isString() && newData.child('name').val().length <= 40 && (data.exists() || newData.child('status').val() === 'pending'))",
         "timeoutUntil": {
           ".validate": "!data.exists() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || newData.val() === data.val()"
         },
@@ -35,6 +35,9 @@
         },
         "number": {
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"
+        },
+        "status": {
+          ".validate": "newData.isString() && (newData.val() === 'pending' || newData.val() === 'approved' || newData.val() === 'rejected') && ((!data.exists() && newData.val() === 'pending') || (data.exists() && (newData.val() === data.val() || ((newData.val() === 'approved' || newData.val() === 'rejected') && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true))))))"
         }
       }
     },
@@ -57,7 +60,7 @@
     "notices": {
       ".read": "auth != null",
       "$nid": {
-        ".write": "auth != null && (((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists()) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user'))))",
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && ((((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists()) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user')))))",
         ".validate": "!newData.exists() || (newData.hasChildren(['title', 'body', 'authorUid', 'authorRole']) && newData.child('title').isString() && newData.child('title').val().length > 0 && newData.child('body').isString() && newData.child('body').val().length <= 5000)"
       }
     },
@@ -65,7 +68,7 @@
       "$classKey": {
         ".read": "auth != null",
         "$sid": {
-          ".write": "auth != null && ((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('schedule').child('features').child('write').val() !== false && (root.child('users').child(auth.uid).child('grade').val() + '-' + root.child('users').child(auth.uid).child('classNum').val()) === $classKey) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user'))))",
+          ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && (((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('schedule').child('features').child('write').val() !== false && (root.child('users').child(auth.uid).child('grade').val() + '-' + root.child('users').child(auth.uid).child('classNum').val()) === $classKey) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user')))))",
           ".validate": "!newData.exists() || (newData.hasChildren(['title', 'date', 'authorUid']) && newData.child('title').isString() && newData.child('title').val().length <= 100 && newData.child('date').isString() && newData.child('date').val().matches(/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/))"
         }
       }
@@ -73,7 +76,7 @@
     "infoPosts": {
       ".read": "auth != null",
       "$pid": {
-        ".write": "auth != null && ((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('info').child('features').child('write').val() !== false) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user'))))",
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && (((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('info').child('features').child('write').val() !== false) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user')))))",
         ".validate": "!newData.exists() || (newData.hasChildren(['title', 'body', 'authorUid']) && newData.child('title').isString() && newData.child('title').val().length <= 120 && newData.child('body').isString() && newData.child('body').val().length <= 3000)"
       }
     },
@@ -83,7 +86,7 @@
         "createdAt"
       ],
       "$cid": {
-        ".write": "auth != null && ((newData.child('uid').val() === auth.uid && ((newData.child('role').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('role').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('role').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('role').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('chat').child('features').child('send').val() !== false && root.child('users').child(auth.uid).child('blocks').child('chat_send').val() !== true) || (data.exists() && (data.child('uid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('role').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('role').val() === 'user'))))",
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && (((newData.child('uid').val() === auth.uid && ((newData.child('role').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('role').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('role').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('role').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('chat').child('features').child('send').val() !== false && root.child('users').child(auth.uid).child('blocks').child('chat_send').val() !== true) || (data.exists() && (data.child('uid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('role').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('role').val() === 'user')))))",
         ".validate": "!newData.exists() || (newData.hasChildren(['text', 'uid']) && newData.child('text').isString() && newData.child('text').val().length > 0 && newData.child('text').val().length <= 500 && (!data.exists() || newData.child('uid').val() === data.child('uid').val()))"
       }
     },
@@ -92,7 +95,7 @@
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
         "$sid": {
-          ".write": "auth != null && ((auth.uid === $uid && !data.exists() && newData.child('authorUid').val() === auth.uid) || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil'))",
+          ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && (((auth.uid === $uid && !data.exists() && newData.child('authorUid').val() === auth.uid) || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')))",
           ".validate": "!newData.exists() || (newData.hasChildren(['title', 'body', 'authorUid']) && newData.child('title').isString() && newData.child('title').val().length <= 120 && newData.child('body').isString() && newData.child('body').val().length <= 3000)"
         }
       }
@@ -100,7 +103,7 @@
     "reels": {
       ".read": "auth != null",
       "$rid": {
-        ".write": "auth != null && ((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('reels').child('features').child('write').val() !== false) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user'))))",
+        ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && (((newData.child('authorUid').val() === auth.uid && ((newData.child('authorRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.child('authorRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.child('authorRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.child('authorRole').val() === 'user' && !root.child('roles').child(auth.uid).exists())) && !data.exists() && root.child('settings').child('tabs').child('reels').child('features').child('write').val() !== false) || (data.exists() && (data.child('authorUid').val() === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && data.child('authorRole').val() !== 'admin') || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && data.child('authorRole').val() === 'user')))))",
         ".validate": "!newData.exists() || (newData.hasChildren(['url', 'authorUid']) && newData.child('url').isString() && newData.child('url').val().length <= 500)"
       }
     },
@@ -193,6 +196,17 @@
       },
       "allowedReelsDomains": {
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'"
+      },
+      "signupApproval": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+        "roles": {
+          ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+          "$role": {
+            ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+            ".validate": "newData.isBoolean()"
+          }
+        }
       }
     },
     "screenTime": {

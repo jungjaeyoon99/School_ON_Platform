@@ -48,6 +48,7 @@
 }
 .side-item .ico { font-size: 15px; width: 20px; text-align: center; }
 .side-item .locked { margin-left: auto; font-size: 10px; opacity: .6; }
+.side-item .nav-count { margin-left: auto; font-size: 10.5px; padding: 1px 7px; }
 .side-item:hover { color: var(--ink); background: color-mix(in srgb, var(--surface) 65%, transparent); }
 .side-item.active {
   color: var(--ink);

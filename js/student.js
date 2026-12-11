@@ -19,6 +19,7 @@
   let signupWait = null;
   let booted = false;
   let screenTimer = null;
+  let approvalUnsub = null;
 
   const S = () => C.state;
 
@@ -119,6 +120,7 @@
         name, studentId: info.studentId,
         grade: info.grade, classNum: info.classNum, number: info.number,
         email, createdAt: Date.now(),
+        status: 'pending', statusUpdatedAt: Date.now(),
       };
       signupWait = { profile };
       let user = null;
@@ -290,26 +292,14 @@
       }
       signupWait = null;
 
-      renderChrome();
-      // IP 조회는 최대 1.5초만 기다리고, 접속 기록은 백그라운드로 남긴다.
-      const ipPromise = C.fetchIp();
-      await Promise.race([ipPromise, new Promise((r) => setTimeout(r, 1500))]);
-      ipPromise.then(() => C.logAccess(location.pathname)).catch(() => {});
+      // 회원가입 승인: 승인 대기/거절 계정은 앱을 열지 않고 대기 화면을 보여 준다.
+      // (status 가 없는 기존 계정은 C.myStatus() 가 'approved' 로 본다)
+      if (C.myStatus() !== 'approved') {
+        showApprovalScreen(user);
+        return;
+      }
 
-      const lock = await C.guard();
-      if (!sessionStillValid(user)) return;
-      if (lock) { showGuardLock(lock); return; }
-      hideLock();
-
-      $('#authScreen').hidden = true;
-      $('#appRoot').hidden = false;
-
-      const key = location.hash.replace('#', '');
-      switchTab(key && C.TABS.some((t) => t.key === key) ? key : 'home', { fromHash: true });
-
-      startScreenTime();
-      if (S().profile && !S().profile.studentId) openProfileSetup();
-      maybeAnnualReset();
+      await enterApp(user);
     } catch (err) {
       if (sessionStillValid(user)) showAuthFailure(err, user);
       else { teardown(); showAuth(); }
@@ -318,11 +308,125 @@
     }
   }
 
+  /* 승인된 계정을 실제 앱 화면으로 들여보낸다 (로그인 공통 경로). */
+  async function enterApp(user) {
+    stopApprovalWatch();
+    hideApprovalScreen();
+    renderChrome();
+    // IP 조회는 최대 1.5초만 기다리고, 접속 기록은 백그라운드로 남긴다.
+    const ipPromise = C.fetchIp();
+    await Promise.race([ipPromise, new Promise((r) => setTimeout(r, 1500))]);
+    ipPromise.then(() => C.logAccess(location.pathname)).catch(() => {});
+
+    const lock = await C.guard();
+    if (!sessionStillValid(user)) return;
+    if (lock) { showGuardLock(lock); return; }
+    hideLock();
+
+    $('#authScreen').hidden = true;
+    $('#approvalScreen').hidden = true;
+    $('#appRoot').hidden = false;
+
+    const key = location.hash.replace('#', '');
+    switchTab(key && C.TABS.some((t) => t.key === key) ? key : 'home', { fromHash: true });
+
+    startScreenTime();
+    if (S().profile && !S().profile.studentId) openProfileSetup();
+    maybeAnnualReset();
+  }
+
+  /* ══ 승인 대기 / 거절 화면 ═════════════════════════════════════════════ */
+  function stopApprovalWatch() {
+    if (approvalUnsub) { try { approvalUnsub(); } catch (e) {} approvalUnsub = null; }
+    S().approval = S().approval || {};
+    S().approval.unsub = null;
+  }
+  function hideApprovalScreen() {
+    const host = $('#approvalScreen');
+    if (host) { host.hidden = true; host.innerHTML = ''; }
+  }
+
+  function showApprovalScreen(user) {
+    const host = $('#approvalScreen');
+    if (!host) return;
+    stopApprovalWatch();
+    $('#authScreen').hidden = true;
+    $('#appRoot').hidden = true;
+    $('#lockRoot').innerHTML = '';
+    host.hidden = false;
+
+    const status = C.myStatus();
+    const p = S().profile || {};
+    const info = C.myStudentInfo();
+    const school = C.settings().schoolName || cfg.defaultSchool;
+    const sidLabel = info ? `${info.studentId} · ${info.fullLabel}` : ((p && p.studentId) || '학번 미등록');
+    const meta = `
+      <div class="approval-meta">
+        <div><span class="k">학교</span><strong>${U.esc(school)}</strong></div>
+        <div><span class="k">이름</span><strong>${U.esc(p.name || '학생')}</strong></div>
+        <div><span class="k">학번</span><strong class="mono">${U.esc(sidLabel)}</strong></div>
+      </div>`;
+
+    if (status === 'rejected') {
+      host.innerHTML = `
+        <div class="auth-card glass approval-card">
+          <div class="auth-hero">
+            <span class="brand-mark">온</span>
+            <h1>가입이 거절되었습니다</h1>
+            <p>${U.esc(school)} 회원가입이 승인되지 않았습니다.</p>
+          </div>
+          ${meta}
+          ${p.rejectReason ? `<p class="approval-reason"><span class="badge badge-danger">사유</span> ${U.esc(p.rejectReason)}</p>` : ''}
+          <p class="approval-note">학번이 틀렸거나 학교에 등록되지 않은 계정일 수 있습니다.
+            담임 선생님이나 관리자에게 문의해 주세요.</p>
+          <button class="btn btn-primary btn-block" type="button" id="approvalLogout">로그아웃</button>
+        </div>`;
+    } else {
+      host.innerHTML = `
+        <div class="auth-card glass approval-card">
+          <div class="auth-hero">
+            <span class="brand-mark">온</span>
+            <h1>관리자 승인을 기다리는 중입니다</h1>
+            <p>${U.esc(school)} · 가입 신청이 접수되었습니다.</p>
+          </div>
+          ${meta}
+          <p class="approval-note">선생님 또는 학생회가 승인하면 <strong>자동으로</strong> 들어갑니다.
+            이 화면을 켜 두세요. (보통 하루 안에 처리됩니다)</p>
+          <div class="approval-wait"><span class="dot dot-live"></span> 승인 확인 중…</div>
+          <button class="btn btn-ghost btn-block" type="button" id="approvalLogout">로그아웃</button>
+        </div>`;
+    }
+
+    const logout = $('#approvalLogout');
+    if (logout) logout.onclick = () => store.auth.signOut();
+    watchApprovalStatus(user);
+  }
+
+  function watchApprovalStatus(user) {
+    if (!user || !store) return;
+    approvalUnsub = store.db.watch('/users/' + user.uid + '/status', (val) => {
+      if (!S().user || S().user.uid !== user.uid) return;
+      const next = C.profileStatus({ status: val });
+      if (next === 'approved' && S().profile) {
+        if (!$('#appRoot').hidden) return; // 이미 들어감
+        S().profile.status = 'approved';
+        U.toast('승인되었습니다. 환영합니다!', 'ok');
+        enterApp(user);
+      } else if (next === 'rejected') {
+        if (S().profile) S().profile.status = 'rejected';
+        showApprovalScreen(user);
+      }
+    });
+  }
+
   function teardown() {
     teardownFns.forEach((fn) => { try { fn(); } catch (e) {} });
     teardownFns = [];
+    stopApprovalWatch();
+    hideApprovalScreen();
     chatStarted = false;
     if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
+    if (C.screenTime && C.screenTime.stop) C.screenTime.stop();
     $('#appRoot').hidden = true;
     $('#headerNav').innerHTML = '';
     $('#tabBar').innerHTML = '';

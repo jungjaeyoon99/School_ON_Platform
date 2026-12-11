@@ -1,0 +1,7 @@
+# 작업 사본 전용 (저장소에는 올리지 않음) — 변경 전 스냅숏
+backups/
+
+# OS / 편집기
+.DS_Store
+Thumbs.db
+*.swp

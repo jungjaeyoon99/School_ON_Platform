@@ -14,9 +14,11 @@
   let current = 'overview';
   let allUsers = {};
   let allRoles = {};
+  let usersLoadError = false;
 
   const SECTIONS = [
     { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
+    { key: 'approvals', label: '회원가입 승인', icon: '✅', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '가입 신청 승인·거절', render: renderApprovals, gate: () => C.canApproveSignups() },
     { key: 'notices', label: '공지사항', icon: '📢', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '공지 전송·관리', render: renderNotices },
     { key: 'tabs', label: '탭 관리', icon: '🧭', roles: ['admin', 'subadmin'], desc: '탭·기능 켜고 끄기', render: renderTabs },
     { key: 'studentids', label: '학번 관리', icon: '🪪', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '학번 수정·승인', render: renderStudentIds },
@@ -28,7 +30,15 @@
     { key: 'reels', label: '릴스 도메인', icon: '🎬', roles: ['admin'], desc: '허용 도메인 관리', render: renderReels },
     { key: 'screentime', label: '스크린타임', icon: '⏱️', roles: ['admin'], desc: '이용 한도·기간 제한', render: renderScreenTime },
     { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin'], desc: '학교·링크 설정', render: renderSettings },
+    { key: 'approvalSettings', label: '승인 권한 관리', icon: '🔐', roles: ['admin'], desc: '역할별 승인 권한 토글', render: renderApprovalSettings },
   ];
+
+  /* 섹션 표시 규칙: 기본은 역할, 회원가입 승인 탭은 관리자가 켠 권한 토글까지 확인. */
+  function sectionAllowed(sec) {
+    if (!sec) return false;
+    if (sec.gate) return sec.gate();
+    return sec.roles.includes(S().role);
+  }
 
   document.addEventListener('DOMContentLoaded', boot);
 
@@ -41,7 +51,7 @@
       if (!S().user || !C.isStaff() || $('#shell').hidden) return;
       const key = location.hash.replace('#', '');
       const sec = SECTIONS.find((s) => s.key === key);
-      if (sec && sec.roles.includes(S().role) && sec.key !== current) goTo(sec.key);
+      if (sec && sectionAllowed(sec) && sec.key !== current) goTo(sec.key);
     });
 
     try { store = C.initStore(); }
@@ -102,16 +112,18 @@
 
   function buildNav() {
     const nav = $('#sideNav');
-    const allowedSections = SECTIONS.filter((s) => s.roles.includes(S().role));
+    const allowedSections = SECTIONS.filter((s) => sectionAllowed(s));
+    const pendingCount = C.pendingUsers(allUsers).length;
     nav.innerHTML = '<div class="side-group">운영</div>' + allowedSections.map((s) =>
       `<button class="side-item ${s.key === current ? 'active' : ''}" type="button" data-section="${s.key}">
         <span class="ico">${s.icon}</span><span class="tm">${U.esc(s.label)}</span>
+        ${s.key === 'approvals' && pendingCount ? `<span class="badge badge-accent nav-count">${pendingCount}</span>` : ''}
       </button>`
     ).join('');
     $$('[data-section]', nav).forEach((btn) => {
       btn.onclick = () => {
         const sec = SECTIONS.find((s) => s.key === btn.dataset.section);
-        if (!sec || !sec.roles.includes(S().role)) { U.toast('이 메뉴에 접근할 권한이 없습니다.'); return; }
+        if (!sec || !sectionAllowed(sec)) { U.toast('이 메뉴에 접근할 권한이 없습니다.'); return; }
         goTo(sec.key);
       };
     });
@@ -119,7 +131,7 @@
 
   async function goTo(key) {
     const sec = SECTIONS.find((s) => s.key === key) || SECTIONS[0];
-    if (!sec.roles.includes(S().role)) { U.toast('권한이 없습니다.'); return; }
+    if (!sectionAllowed(sec)) { U.toast('권한이 없습니다.'); return; }
     current = sec.key;
     $$('.side-item').forEach((b) => b.classList.toggle('active', b.dataset.section === sec.key));
     $('#panelTitle').textContent = sec.label;
@@ -137,7 +149,8 @@
     try {
       allUsers = (await store.db.get('/users')) || {};
       allRoles = (await store.db.get('/roles')) || {};
-    } catch (e) { allUsers = {}; allRoles = {}; }
+      usersLoadError = false;
+    } catch (e) { allUsers = {}; allRoles = {}; usersLoadError = true; }
   }
   function roleOf(uid) { return allRoles[uid] || 'user'; }
   function userLabel(uid) {
@@ -351,6 +364,168 @@
           },
         },
       ],
+    });
+  }
+
+  /* ══ signup approvals ═══════════════════════════════════════════════ */
+  function statusBadge(status) {
+    if (status === 'pending') return '<span class="badge badge-accent">대기</span>';
+    if (status === 'rejected') return '<span class="badge badge-danger">거절</span>';
+    return '<span class="badge badge-green">승인</span>';
+  }
+
+  function approvalRow(u, actionable) {
+    const info = U.parseStudentId(u.studentId);
+    return `<div class="row-item" style="flex-wrap:wrap">
+      <div class="grow">
+        <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(u.status)}</div>
+        <div class="sub">${U.esc(info ? info.fullLabel : '학번 미등록')}${u.email ? ' · ' + U.esc(u.email) : ''}</div>
+        <div class="sub">${U.esc(U.fmtDateTime(u.createdAt))} 가입</div>
+        <div class="sub mono" style="font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          uid: ${U.esc(u.uid)}
+          <button class="btn btn-sm btn-ghost" type="button" data-copy-uid="${U.escAttr(u.uid)}" style="padding:1px 7px;font-size:11px">복사</button>
+        </div>
+      </div>
+      ${actionable ? `<div class="row" style="gap:6px">
+        <button class="btn btn-sm btn-primary" type="button" data-approve="${U.escAttr(u.uid)}">승인</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-reject="${U.escAttr(u.uid)}">거절</button>
+      </div>` : ''}
+    </div>`;
+  }
+
+  async function renderApprovals(host) {
+    if (!C.canApproveSignups()) { host.innerHTML = empty('🔐', '회원가입 승인 권한이 없습니다.'); return; }
+    await refreshUsers();
+    const everyone = Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) }));
+    const pending = C.pendingUsers(allUsers);
+    const decided = everyone
+      .filter((u) => u.status === 'rejected' || (u.status === 'approved' && (u.statusBy || u.approvedBy)))
+      .sort((a, b) => (b.statusUpdatedAt || 0) - (a.statusUpdatedAt || 0))
+      .slice(0, 25);
+    const approvedCount = everyone.filter((u) => u.status === 'approved' && (u.statusBy || u.approvedBy)).length;
+    const rejectedCount = everyone.filter((u) => u.status === 'rejected').length;
+    const toggleOn = C.approvalToggles();
+    const myHint = S().role === 'admin'
+      ? '관리자는 항상 승인할 수 있습니다. 역할별 승인 권한은 「승인 권한 관리」에서 바꿉니다.'
+      : `${U.roleLabel(S().role)} 승인 권한이 켜져 있어 이 탭이 보입니다.`;
+
+    host.innerHTML = panelHead('회원가입 승인', '새로 가입한 학생은 승인 전까지 앱에 들어갈 수 없습니다. 학번·이름을 확인한 뒤 승인해 주세요.') + `
+      <div class="stat-row">
+        ${stat('승인 대기', String(pending.length), pending.length ? '확인이 필요합니다' : '모두 처리됨', pending.length ? 'accent' : 'sage')}
+        ${stat('승인됨', String(approvedCount), '앱에서 승인한 계정', 'sage')}
+        ${stat('거절됨', String(rejectedCount), '가입 거절', rejectedCount ? 'lav' : '')}
+      </div>
+      ${usersLoadError ? '<div class="admin-card"><p class="hint">⚠️ 계정 목록을 불러오지 못했습니다. Firebase Console → Realtime Database → 규칙에 최신본 <code>database.rules.json</code>이 <strong>게시</strong>되었는지 확인해 주세요. (권한 토글이 켜진 부관리자·학생회도 목록을 읽으려면 최신 규칙이 필요합니다)</p></div>' : ''}
+      <div class="admin-card">
+        <h3>승인 대기 <span class="badge badge-accent">${pending.length}</span></h3>
+        <div class="list" style="gap:8px">
+          ${pending.length ? pending.map((u) => approvalRow(u, true)).join('') : empty('✅', '대기 중인 가입 신청이 없습니다.')}
+        </div>
+        <p class="hint" style="margin-top:12px">${U.esc(myHint)}</p>
+      </div>
+      <div class="admin-card">
+        <h3>최근 승인·거절 <span class="badge">${decided.length}</span></h3>
+        <div class="list" style="gap:8px">
+          ${decided.length ? decided.map((u) => approvalRow(u, false)).join('') : '<p class="hint">아직 처리한 기록이 없습니다.</p>'}
+        </div>
+      </div>`;
+
+    $$('[data-copy-uid]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const ok = await U.copyText(btn.dataset.copyUid);
+        U.toast(ok ? 'UID를 복사했습니다.' : '복사하지 못했습니다. 길게 눌러 선택해 주세요.', ok ? 'ok' : undefined);
+      };
+    });
+
+    $$('[data-approve]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.approve;
+        const u = allUsers[uid] || {};
+        btn.disabled = true;
+        try {
+          await C.setSignupStatus(uid, 'approved');
+          U.toast(`${u.name || '학생'} 계정을 승인했습니다.`, 'ok');
+          await refreshUsers();
+          buildNav();
+          renderApprovals(host);
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+
+    $$('[data-reject]', host).forEach((btn) => {
+      btn.onclick = () => {
+        const uid = btn.dataset.reject;
+        const u = allUsers[uid] || {};
+        U.modal({
+          title: `가입 거절 · ${u.name || '학생'}`,
+          body: `<p class="muted small" style="margin-bottom:12px">거절된 계정은 앱에 들어갈 수 없고, 로그인하면 거절 안내가 보입니다. (다시 승인할 수도 있습니다)</p>
+            <div class="form-grid">
+              <div class="field"><label>사유 (선택, 학생에게 보입니다)</label><input class="input" id="rjReason" maxlength="80" placeholder="예: 학번이 확인되지 않음" /></div>
+              <p class="form-error" id="rjErr"></p>
+            </div>`,
+          actions: [
+            { label: '취소', className: 'btn-ghost' },
+            {
+              label: '거절', className: 'btn-primary', close: false,
+              onClick: async (box, close) => {
+                const reason = box.querySelector('#rjReason').value.trim();
+                try {
+                  await C.setSignupStatus(uid, 'rejected', reason ? { rejectReason: reason } : {});
+                  close();
+                  U.toast('가입을 거절했습니다.', 'ok');
+                  await refreshUsers();
+                  buildNav();
+                  renderApprovals(host);
+                } catch (e) { box.querySelector('#rjErr').textContent = SOP.friendlyError(e); return false; }
+              },
+            },
+          ],
+        });
+      };
+    });
+  }
+
+  /* ══ approval permissions (admin only) ══════════════════════════════ */
+  async function renderApprovalSettings(host) {
+    await C.loadSettings();
+    const roles = C.approvalToggles();
+    const row = (role, label, desc, checked, fixed) => `
+      <div class="row-item">
+        <span class="avatar role-${role}">${U.esc(U.initials(label))}</span>
+        <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(label)} 승인 권한</div>
+          <div class="sub">${U.esc(desc)}</div></div>
+        <label class="switch" title="${fixed ? '관리자는 항상 승인할 수 있습니다.' : ''}">
+          <input type="checkbox" data-approval-toggle="${role}" aria-label="${U.escAttr(label)} 승인 권한" ${checked ? 'checked' : ''} ${fixed ? 'disabled' : ''} />
+          <span></span>
+        </label>
+      </div>`;
+
+    host.innerHTML = panelHead('승인 권한 관리', '역할별로 회원가입 승인 권한을 켜고 끕니다. 끄면 그 역할은 승인 탭이 사라지고, 규칙에서도 승인 쓰기가 거부됩니다.') + `
+      <div class="admin-card">
+        <div class="list" style="gap:8px">
+          ${row('admin', '관리자', '항상 승인할 수 있습니다. 끌 수 없습니다.', true, true)}
+          ${row('subadmin', '부관리자', '켜면 부관리자도 가입 신청을 승인·거절할 수 있습니다.', roles.subadmin === true, false)}
+          ${row('studentcouncil', '학생회', '켜면 학생회도 가입 신청을 승인·거절할 수 있습니다.', roles.studentcouncil === true, false)}
+        </div>
+        <p class="hint" style="margin-top:12px">
+          · <strong>관리자(admin)는 항상 승인</strong>할 수 있습니다.<br/>
+          · 역할 자체(누가 부관리자·학생회인지)는 <strong>Firebase Console에서만</strong> 바꿀 수 있습니다. 여기서는 승인 권한만 켜고 끕니다.<br/>
+          · 토글을 끄면 이미 열려 있는 화면에서도 다음 새로고침부터 승인 탭이 사라집니다.
+        </p>
+      </div>`;
+
+    $$('[data-approval-toggle]', host).forEach((input) => {
+      input.onchange = async () => {
+        const role = input.dataset.approvalToggle;
+        const next = input.checked;
+        try {
+          await store.db.set('/settings/signupApproval/roles/' + role, next);
+          await C.loadSettings();
+          buildNav();
+          U.toast(next ? `${U.roleLabel(role)} 승인 권한을 켰습니다.` : `${U.roleLabel(role)} 승인 권한을 껐습니다.`, 'ok');
+          renderApprovalSettings(host);
+        } catch (e) { input.checked = !next; U.toast(SOP.friendlyError(e)); }
+      };
     });
   }
 

@@ -1667,11 +1667,11 @@
       body: `<div class="form-grid">
         <div class="field"><label>채팅방 이름 *</label>
           <input class="input" id="otName" maxlength="40" placeholder="예: 1-2 수학 스터디" /></div>
-        <div class="field"><label>초대할 학번 (${min}명 이상) *</label>
+        <div class="field"><label>초대할 학번 (${min}명 이상 · 본인 포함 ${min + 1}명) *</label>
           <div class="stack" id="otRows" style="gap:8px"></div>
           <button class="btn btn-sm btn-ghost" type="button" id="otAddRow" style="margin-top:8px">＋ 학번 추가</button>
         </div>
-        <p class="form-note">상대를 <strong>${min}명 이상</strong> 초대해 주세요. 상대가 모두 수락하고 관리자가 허가하면 채팅방이 열립니다.</p>
+        <p class="form-note">상대를 <strong>${min}명 이상</strong> 초대해 주세요 (본인 포함 <strong>${min + 1}명 이상</strong>). 상대가 모두 수락하고 관리자가 허가하면 채팅방이 열립니다.</p>
         <p class="form-error" id="otErr"></p>
       </div>`,
       actions: [
@@ -1694,7 +1694,7 @@
               }
               picked.push({ uid: row.dataset.otUid, studentId: sid, name: row.dataset.otNameValue || '' });
             }
-            if (picked.length < min) { err.textContent = `상대를 ${min}명 이상 초대해 주세요.`; return false; }
+            if (picked.length < min) { err.textContent = `상대를 ${min}명 이상 초대해 주세요. (본인 포함 ${min + 1}명 이상)`; return false; }
             const dup = picked.map((p) => p.uid).filter((u, i, arr) => arr.indexOf(u) !== i);
             if (dup.length) { err.textContent = '같은 사람을 두 번 초대했습니다.'; return false; }
             const btn = box.querySelector('.modal-actions .btn-primary');

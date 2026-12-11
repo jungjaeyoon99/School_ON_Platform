@@ -579,7 +579,7 @@
      - 방 개설에는 초대받은 사람 전원의 수락과 관리자(또는 허가된 역할) 승인이 필요하다.
      - 설정·방 데이터는 모두 /ontalk 아래에만 둔다 (기존 노드는 건드리지 않음).
      - 규칙(database.rules.json)과 같은 계산을 클라이언트에서 미리 해 화면에 사유를 보여 준다. */
-  const ONTALK_MIN_INVITEES = 2;   // 개설자 본인 외에 초대해야 하는 최소 인원 (1:1 방은 1로)
+  const ONTALK_MIN_INVITEES = 1;   // 개설자 본인 외에 초대해야 하는 최소 인원 — 본인 포함 2명부터 (1:1 방 허용)
   const ONTALK_MAX_INVITEES = 20;
   const ONTALK_STATUS_LABEL = {
     pending: '승인 대기', active: '운영 중', suspended: '중지됨', declined: '개설 거절', deleted: '삭제됨',
@@ -710,7 +710,7 @@
       const o = opts || {};
       const invitees = (o.invitees || []).filter((p) => p && p.uid);
       if (invitees.length < ONTALK_MIN_INVITEES) {
-        throw new Error(`상대를 ${ONTALK_MIN_INVITEES}명 이상 초대해 주세요.`);
+        throw new Error(`상대를 ${ONTALK_MIN_INVITEES}명 이상 초대해 주세요. (본인 포함 ${ONTALK_MIN_INVITEES + 1}명 이상)`);
       }
       if (invitees.length > ONTALK_MAX_INVITEES) throw new Error(`한 번에 ${ONTALK_MAX_INVITEES}명까지 초대할 수 있습니다.`);
       const blocked = await myRoomRestriction();

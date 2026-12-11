@@ -374,11 +374,93 @@
     return '<span class="badge badge-green">승인</span>';
   }
 
+  /* 대기 중 전원 승인: 진행 상태·마지막 결과는 모듈에 두어 다시 그려도 남긴다. */
+  let bulkRunning = false;
+  let bulkReport = null;
+
+  function bulkSummaryText(r) {
+    if (!r) return '';
+    let s = `${r.approved}명 승인 완료`;
+    if (r.failed.length) s += `, ${r.failed.length}명 실패`;
+    if (r.skipped.length) s += `, ${r.skipped.length}명 건너뜀`;
+    return s;
+  }
+
+  function bulkReportHtml(r) {
+    if (!r) return '';
+    const lines = [];
+    if (r.error) lines.push(`<div class="hint">시작하지 못했습니다: ${U.esc(r.error)}</div>`);
+    r.failed.forEach((f) => lines.push(`<div class="hint mono">실패 · uid ${U.esc(f.uid)}${f.name ? ' (' + U.esc(f.name) + ')' : ''} — ${U.esc(f.reason)}</div>`));
+    r.skipped.forEach((f) => lines.push(`<div class="hint mono">건너뜀 · uid ${U.esc(f.uid)} — 이미 ${U.esc(f.status)} 상태</div>`));
+    if (!lines.length) return '';
+    return `<div class="bulk-report" style="margin:10px 0 4px;padding:9px 11px;border-radius:10px;border:1px solid color-mix(in srgb, var(--line) 80%, transparent);background: color-mix(in srgb, var(--surface-3) 45%, transparent)">${lines.join('')}</div>`;
+  }
+
+  function autoApproveCardHtml(on, last) {
+    const lastLine = last && last.at
+      ? `<br/>마지막 전체 승인: ${U.esc(U.fmtDateTime(last.at))} · ${U.esc(String(last.count || 0))}명`
+      : '';
+    return `<div class="admin-card" id="autoApproveCard">
+      <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
+        <div class="grow">
+          <div style="font-weight:750;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            ⚡ 자동 승인 <span class="badge ${on ? 'badge-green' : ''}" id="autoApproveState">${on ? '켜짐 · 가입 즉시 이용' : '꺼짐 · 관리자 승인 후 이용'}</span>
+          </div>
+          <div class="hint" style="margin-top:4px">켜면 새로 가입한 학생이 <strong>승인 없이 바로</strong> 앱을 씁니다. 끄면 지금처럼 승인 대기실을 거칩니다.</div>
+        </div>
+        <label class="switch" title="자동 승인 켜기·끄기">
+          <input type="checkbox" data-auto-approve aria-label="자동 승인" ${on ? 'checked' : ''} />
+          <span></span>
+        </label>
+      </div>
+      <p class="hint" style="margin-top:10px">⚠️ 켜 두면 확인 없이 통과합니다. 평소에는 꺼 두고, 가입이 몰리는 때에만 켜세요. 이 스위치는 관리자만 볼 수 있습니다.${lastLine}</p>
+    </div>`;
+  }
+
+  function setApprovalBusy(host, busy) {
+    $$('[data-approve], [data-reject], [data-auto-approve]', host).forEach((el) => { el.disabled = busy; });
+  }
+
+  async function runBulkApprove(host) {
+    if (bulkRunning) return null;
+    bulkRunning = true;
+    bulkReport = null;
+    const btn = $('[data-bulk-approve]', host);
+    const statusEl = $('#bulkStatus', host);
+    const startCount = C.pendingUsers(allUsers).length;
+    setApprovalBusy(host, true);
+    if (btn) { btn.disabled = true; btn.textContent = `0 / ${startCount} 승인 중…`; }
+    if (statusEl) statusEl.textContent = `${startCount}명을 승인하는 중입니다…`;
+    try {
+      const res = await C.approveAllPendingUsers({
+        onProgress: (done, total) => {
+          const t = total || startCount;
+          if (btn) btn.textContent = `${done} / ${t} 승인 중…`;
+          if (statusEl) statusEl.textContent = `${done} / ${t} 승인 중…`;
+        },
+      });
+      bulkReport = res;
+      const tail = res.failed.length ? ` · ${res.failed.length}명 실패` : (res.skipped.length ? ` · ${res.skipped.length}명 건너뜀` : '');
+      U.toast(`${res.approved}명을 승인했습니다.${tail}`, res.failed.length ? undefined : 'ok');
+    } catch (e) {
+      bulkReport = { total: startCount, approved: 0, failed: [], skipped: [], error: SOP.friendlyError(e) };
+      U.toast(bulkReport.error);
+    } finally {
+      bulkRunning = false;
+    }
+    await refreshUsers();
+    await C.loadSettings();
+    buildNav();
+    await renderApprovals(host);
+    return bulkReport;
+  }
+
   function approvalRow(u, actionable) {
     const info = U.parseStudentId(u.studentId);
+    const auto = u.autoApproved === true || u.approvedByRole === 'auto';
     return `<div class="row-item" style="flex-wrap:wrap">
       <div class="grow">
-        <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(u.status)}</div>
+        <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(u.status)}${auto ? ' <span class="badge">자동</span>' : ''}</div>
         <div class="sub">${U.esc(info ? info.fullLabel : '학번 미등록')}${u.email ? ' · ' + U.esc(u.email) : ''}</div>
         <div class="sub">${U.esc(U.fmtDateTime(u.createdAt))} 가입</div>
         <div class="sub mono" style="font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -405,6 +487,8 @@
     const approvedCount = everyone.filter((u) => u.status === 'approved' && (u.statusBy || u.approvedBy)).length;
     const rejectedCount = everyone.filter((u) => u.status === 'rejected').length;
     const toggleOn = C.approvalToggles();
+    const isAdmin = S().role === 'admin';
+    const autoOn = C.autoApproveOn();
     const myHint = S().role === 'admin'
       ? '관리자는 항상 승인할 수 있습니다. 역할별 승인 권한은 「승인 권한 관리」에서 바꿉니다.'
       : `${U.roleLabel(S().role)} 승인 권한이 켜져 있어 이 탭이 보입니다.`;
@@ -415,13 +499,19 @@
         ${stat('승인됨', String(approvedCount), '앱에서 승인한 계정', 'sage')}
         ${stat('거절됨', String(rejectedCount), '가입 거절', rejectedCount ? 'lav' : '')}
       </div>
+      ${isAdmin ? autoApproveCardHtml(autoOn, (C.settings().signupApproval || {}).lastBulkApprove) : ''}
       ${usersLoadError ? '<div class="admin-card"><p class="hint">⚠️ 계정 목록을 불러오지 못했습니다. Firebase Console → Realtime Database → 규칙에 최신본 <code>database.rules.json</code>이 <strong>게시</strong>되었는지 확인해 주세요. (권한 토글이 켜진 부관리자·학생회도 목록을 읽으려면 최신 규칙이 필요합니다)</p></div>' : ''}
       <div class="admin-card">
         <h3>승인 대기 <span class="badge badge-accent">${pending.length}</span></h3>
+        <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+          ${isAdmin ? `<button class="btn btn-primary" type="button" data-bulk-approve ${pending.length && !bulkRunning ? '' : 'disabled'}>대기 중 ${pending.length}명 전체 승인</button>` : ''}
+          <span class="muted" id="bulkStatus" style="font-size:12.3px">${bulkSummaryText(bulkReport)}</span>
+        </div>
+        ${isAdmin ? bulkReportHtml(bulkReport) : ''}
         <div class="list" style="gap:8px">
           ${pending.length ? pending.map((u) => approvalRow(u, true)).join('') : empty('✅', '대기 중인 가입 신청이 없습니다.')}
         </div>
-        <p class="hint" style="margin-top:12px">${U.esc(myHint)}</p>
+        <p class="hint" style="margin-top:12px">${U.esc(myHint)}${isAdmin ? ' 전체 승인은 관리자만 쓸 수 있습니다.' : ''}</p>
       </div>
       <div class="admin-card">
         <h3>최근 승인·거절 <span class="badge">${decided.length}</span></h3>
@@ -436,6 +526,54 @@
         U.toast(ok ? 'UID를 복사했습니다.' : '복사하지 못했습니다. 길게 눌러 선택해 주세요.', ok ? 'ok' : undefined);
       };
     });
+
+    const bulkBtn = $('[data-bulk-approve]', host);
+    if (bulkBtn) {
+      bulkBtn.onclick = async () => {
+        if (bulkRunning) return;
+        const n = C.pendingUsers(allUsers).length;
+        if (!n) { U.toast('대기 중인 가입 신청이 없습니다.'); return; }
+        const go = await U.confirmDialog({
+          title: '대기 중 전원 승인',
+          message: `대기 중인 <strong>${n}명</strong>을 한 번에 승인합니다.<br/>` +
+            '승인은 나중에 개별적으로 거절로 되돌릴 수 있지만, 한 번에 되돌리는 기능은 없습니다.',
+          confirmText: `${n}명 전체 승인`,
+          cancelText: '취소',
+        });
+        if (go) await runBulkApprove(host);
+      };
+    }
+
+    const autoInput = $('[data-auto-approve]', host);
+    if (autoInput) {
+      autoInput.onchange = async () => {
+        const next = autoInput.checked;
+        autoInput.disabled = true;
+        try {
+          await C.setAutoApprove(next);
+          U.toast(next ? '자동 승인을 켰습니다. 새 가입은 승인 없이 바로 이용합니다.' : '자동 승인을 껐습니다. 이제 관리자 승인 후 이용합니다.', 'ok');
+          await refreshUsers();
+          buildNav();
+          await renderApprovals(host);
+          if (next) {
+            const n = C.pendingUsers(allUsers).length;
+            if (!n) return;
+            const go = await U.confirmDialog({
+              title: '자동 승인 켜짐 · 대기 중인 계정',
+              message: `대기 중인 <strong>${n}명</strong>도 지금 승인할까요?<br/>` +
+                '지금 승인하지 않으면 그 계정들은 개별 승인할 때까지 기다립니다.',
+              confirmText: `${n}명 지금 승인`,
+              cancelText: '나중에',
+            });
+            if (go) await runBulkApprove(host);
+          }
+        } catch (e) {
+          autoInput.checked = !next;
+          autoInput.disabled = false;
+          U.toast(SOP.friendlyError(e));
+        }
+      };
+    }
 
     $$('[data-approve]', host).forEach((btn) => {
       btn.onclick = async () => {

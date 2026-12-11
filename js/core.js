@@ -71,6 +71,28 @@
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   }
 
+  /* 자동 승인: 켜 두면 새로 가입하는 학생이 승인 없이 바로 들어온다.
+     값이 없거나 읽지 못하면 꺼진 것으로 본다(안전한 기본값). */
+  function autoApproveOn() {
+    const sa = settings().signupApproval || {};
+    return sa.autoApprove === true;
+  }
+  async function readAutoApproveFlag(ms) {
+    try {
+      const value = await withTimeout(state.store.db.get('/settings/signupApproval/autoApprove'), ms || 4000);
+      return value === true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function setAutoApprove(on) {
+    if (!state.user) throw new Error('로그인이 필요합니다.');
+    if (state.role !== 'admin') throw new Error('자동 승인은 관리자만 바꿀 수 있습니다.');
+    await state.store.db.set('/settings/signupApproval/autoApprove', on === true);
+    await loadSettings();
+    return state.settings;
+  }
+
   async function setSignupStatus(uid, status, extra) {
     if (!state.user) throw new Error('로그인이 필요합니다.');
     if (!canApproveSignups()) throw new Error('회원가입 승인 권한이 없습니다.');
@@ -93,6 +115,46 @@
       });
     } catch (e) { /* 감사 기록 실패가 승인 자체를 막지 않는다 */ }
     return patch;
+  }
+
+  /* 대기 중 전원 승인 — 관리자 전용. 개별 승인과 같은 경로(setSignupStatus)를 그대로 쓴다.
+     쓰기 직전에 현재 상태를 다시 읽어, 그 사이 거절된 계정을 승인하지 않는다. */
+  async function approveAllPendingUsers(opts) {
+    const o = opts || {};
+    if (!state.user) throw new Error('로그인이 필요합니다.');
+    if (state.role !== 'admin') throw new Error('전체 승인은 관리자만 할 수 있습니다.');
+    const users = await state.store.db.get('/users');
+    const targets = pendingUsers(users);
+    const result = { total: targets.length, approved: 0, failed: [], skipped: [] };
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      if (o.isCancelled && o.isCancelled()) break;
+      if (o.onProgress) o.onProgress(i, targets.length, t);
+      let live = null;
+      try { live = await state.store.db.get('/users/' + t.uid + '/status'); } catch (e) { live = t.status; }
+      if (live !== 'pending') {
+        result.skipped.push({ uid: t.uid, name: t.name || '', status: live || 'unknown' });
+      } else {
+        try {
+          await setSignupStatus(t.uid, 'approved');
+          result.approved += 1;
+        } catch (e) {
+          result.failed.push({ uid: t.uid, name: t.name || '', reason: SOP.friendlyError(e) });
+        }
+      }
+      if (o.onProgress) o.onProgress(i + 1, targets.length, t);
+    }
+    /* 전체 승인 기록 — /settings/signupApproval 은 관리자만 쓸 수 있어,
+       같은 배치를 부관리자가 그대로 보내면 이 경로에서 막힌다. */
+    if (result.total > 0) {
+      try {
+        await state.store.db.set('/settings/signupApproval/lastBulkApprove', {
+          at: Date.now(), by: state.user.uid, count: result.approved,
+          failed: result.failed.length, skipped: result.skipped.length,
+        });
+      } catch (e) { /* 기록 실패가 승인 자체를 되돌리지 않는다 */ }
+    }
+    return result;
   }
 
   function mergeSettings(remote) {
@@ -524,6 +586,7 @@
     guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod, withTimeout,
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
+    autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers,
     sortBy: U.sortBy,
   };
 })(window);

@@ -122,12 +122,16 @@
         email, createdAt: Date.now(),
         status: 'pending', statusUpdatedAt: Date.now(),
       };
-      signupWait = { profile };
+      // 로그인 리스너(handleAuth)가 프로필을 읽기 전에 가입 처리가 끝나도록 기다리는 문.
+      let releaseGate = () => {};
+      const gate = new Promise((resolve) => { releaseGate = resolve; });
+      signupWait = { profile, gate };
       let user = null;
       try {
         user = await store.auth.signUp(email, password);
       } catch (authErr) {
         signupWait = null;
+        releaseGate();
         btn.disabled = false; btn.textContent = '학번으로 가입하기';
         if (authErr && authErr.code === 'auth/email-already-in-use') {
           errEl.innerHTML = '이미 가입된 이메일입니다. <strong>로그인</strong>하면 학번 등록을 이어서 할 수 있습니다.';
@@ -143,6 +147,18 @@
       }
 
       signupWait.uid = user.uid;
+      // 자동 승인이 켜져 있으면 처음부터 승인 상태로 만든다.
+      // 값을 읽지 못했거나 없으면 pending — 문을 여는 쪽이 아니라 막는 쪽으로 실패한다.
+      const autoApprove = await C.readAutoApproveFlag(4000);
+      if (autoApprove) {
+        const now = Date.now();
+        profile.status = 'approved';
+        profile.statusUpdatedAt = now;
+        profile.approvedAt = now;
+        profile.approvedBy = user.uid;
+        profile.approvedByRole = 'auto';
+        profile.autoApproved = true;
+      }
       let indexOk = false;
       try {
         await store.db.set('/studentIds/' + info.studentId, user.uid);
@@ -169,6 +185,7 @@
         }
       } finally {
         btn.disabled = false; btn.textContent = '학번으로 가입하기';
+        releaseGate();
       }
     });
 
@@ -268,7 +285,15 @@
   }
 
   async function handleAuth(user) {
-    if (signupWait) { try { await new Promise((r) => setTimeout(r, 50)); } catch (e) {} }
+    // 가입 처리(자동 승인 확인 + 프로필 쓰기)가 끝날 때까지 기다린다.
+    // 기다리지 않으면 ensureProfile 이 먼저 pending 프로필을 써 버려 자동 승인이 막힌다.
+    if (signupWait) {
+      if (signupWait.gate) {
+        try { await Promise.race([signupWait.gate, new Promise((r) => setTimeout(r, 8000))]); } catch (e) {}
+      } else {
+        try { await new Promise((r) => setTimeout(r, 50)); } catch (e) {}
+      }
+    }
     if (!user) {
       teardown();
       showAuth();

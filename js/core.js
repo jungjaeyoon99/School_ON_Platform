@@ -406,7 +406,8 @@
       if (this._timer) { clearInterval(this._timer); this._timer = null; }
     },
     async flush(force) {
-      if (!state.user || isStaff()) return;
+      // 로그아웃 뒤에 남은 타이머가 남의 세션으로 쓰지 않도록 현재 세션도 확인한다.
+      if (!state.user || isStaff() || !state.store.auth.currentUser()) return;
       const path = '/screenTime/' + state.user.uid + '/' + U.todayKey();
       const now = Date.now();
       if (!force && now - this._lastWrite < 3000) return;

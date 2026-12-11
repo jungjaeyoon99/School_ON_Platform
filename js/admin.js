@@ -555,18 +555,6 @@
           await refreshUsers();
           buildNav();
           await renderApprovals(host);
-          if (next) {
-            const n = C.pendingUsers(allUsers).length;
-            if (!n) return;
-            const go = await U.confirmDialog({
-              title: '자동 승인 켜짐 · 대기 중인 계정',
-              message: `대기 중인 <strong>${n}명</strong>도 지금 승인할까요?<br/>` +
-                '지금 승인하지 않으면 그 계정들은 개별 승인할 때까지 기다립니다.',
-              confirmText: `${n}명 지금 승인`,
-              cancelText: '나중에',
-            });
-            if (go) await runBulkApprove(host);
-          }
         } catch (e) {
           autoInput.checked = !next;
           autoInput.disabled = false;

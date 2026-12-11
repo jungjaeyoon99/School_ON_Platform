@@ -1,0 +1,1220 @@
+/* ==========================================================================
+   중계 온(ON) — admin.js
+   Role-gated admin console
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const U = SOP.util, C = SOP.core, cfg = SOP.config;
+  const $ = (sel, root) => U.$(sel, root);
+  const $$ = (sel, root) => U.$$(sel, root);
+  const S = () => C.state;
+
+  let store = null;
+  let current = 'overview';
+  let allUsers = {};
+  let allRoles = {};
+
+  const SECTIONS = [
+    { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
+    { key: 'notices', label: '공지사항', icon: '📢', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '공지 전송·관리', render: renderNotices },
+    { key: 'tabs', label: '탭 관리', icon: '🧭', roles: ['admin', 'subadmin'], desc: '탭·기능 켜고 끄기', render: renderTabs },
+    { key: 'studentids', label: '학번 관리', icon: '🪪', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '학번 수정·승인', render: renderStudentIds },
+    { key: 'access', label: '접근 관리', icon: '🛡️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: 'IP·차단·제한', render: renderAccess },
+    { key: 'timetable', label: '시간표 설정', icon: '🗓️', roles: ['admin'], desc: '허용 학교·차단 반', render: renderTimetableSettings },
+    { key: 'userlimits', label: '학생별 탭 제한', icon: '🚦', roles: ['admin'], desc: 'UID별 탭 차단', render: renderUserLimits },
+    { key: 'messages', label: '쪽지 전송', icon: '✉️', roles: ['admin'], desc: '학번·학년·반으로 쪽지', render: renderMessages },
+    { key: 'accounts', label: '계정 조회', icon: '👥', roles: ['admin'], desc: '계정 목록·역할', render: renderAccounts },
+    { key: 'reels', label: '릴스 도메인', icon: '🎬', roles: ['admin'], desc: '허용 도메인 관리', render: renderReels },
+    { key: 'screentime', label: '스크린타임', icon: '⏱️', roles: ['admin'], desc: '이용 한도·기간 제한', render: renderScreenTime },
+    { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin', 'subadmin'], desc: '학교·링크 설정', render: renderSettings },
+  ];
+
+  document.addEventListener('DOMContentLoaded', boot);
+
+  /* ══ boot ════════════════════════════════════════════════════════════ */
+  function boot() {
+    SOP.theme.init();
+    SOP.theme.bind();
+    $('#signOutBtn').onclick = () => store && store.auth.signOut();
+    window.addEventListener('hashchange', () => {
+      if (!S().user || !C.isStaff() || $('#shell').hidden) return;
+      const key = location.hash.replace('#', '');
+      const sec = SECTIONS.find((s) => s.key === key);
+      if (sec && sec.roles.includes(S().role) && sec.key !== current) goTo(sec.key);
+    });
+
+    try { store = C.initStore(); }
+    catch (err) { deny(err.message || 'Firebase 초기화 실패'); return; }
+
+    store.auth.onChange(async (user) => {
+      if (!user) { deny('로그인이 필요합니다.'); return; }
+      try { await C.loadSession(user); }
+      catch (err) { deny(SOP.friendlyError(err)); return; }
+      if (!C.isStaff()) { deny('관리자·부관리자·학생회만 접근할 수 있습니다.', true); return; }
+      if (!S().profile) { deny('계정 정보를 찾을 수 없습니다. 학생 포털에서 학번을 등록해 주세요.'); return; }
+
+      await C.fetchIp();
+      C.logAccess('/admin').catch(() => {});
+
+      const lock = await C.guard();
+      if (lock) { deny(lock.reason ? `이용이 제한되었습니다: ${lock.reason}` : '이용이 제한된 계정입니다.', true); return; }
+
+      showShell();
+      await refreshUsers();
+      buildNav();
+      const key = location.hash.replace('#', '');
+      goTo(SECTIONS.some((s) => s.key === key) ? key : 'overview');
+    });
+  }
+
+  function deny(message, withLogin) {
+    $('#shell').hidden = true;
+    $('#denyRoot').innerHTML = `
+      <div class="deny-screen">
+        <div class="deny-card glass">
+          <div class="big">🔐</div>
+          <h1 style="font-size:21px;margin-top:10px">관리자 콘솔</h1>
+          <p class="muted" style="font-size:13.4px;margin-top:10px">${U.esc(message || '권한이 없습니다.')}</p>
+          <div class="row" style="justify-content:center;margin-top:18px;gap:8px;flex-wrap:wrap">
+            ${withLogin ? '<a class="btn btn-primary" href="../">학생 포털에서 로그인</a>' : ''}
+            <button class="btn btn-ghost" type="button" id="denyRetry">다시 확인</button>
+          </div>
+        </div>
+      </div>`;
+    const retry = $('#denyRetry');
+    if (retry) retry.onclick = () => location.reload();
+  }
+
+  function showShell() {
+    $('#denyRoot').innerHTML = '';
+    $('#shell').hidden = false;
+    const p = S().profile;
+    $('#sideName').textContent = p.name || '관리자';
+    $('#sideRole').textContent = U.roleLabel(S().role);
+    const av = $('#sideAvatar');
+    av.className = 'avatar role-' + S().role;
+    av.textContent = U.initials(p.name || 'A');
+  }
+
+  function buildNav() {
+    const nav = $('#sideNav');
+    const allowedSections = SECTIONS.filter((s) => s.roles.includes(S().role));
+    nav.innerHTML = '<div class="side-group">운영</div>' + allowedSections.map((s) =>
+      `<button class="side-item ${s.key === current ? 'active' : ''}" type="button" data-section="${s.key}">
+        <span class="ico">${s.icon}</span><span class="tm">${U.esc(s.label)}</span>
+      </button>`
+    ).join('');
+    $$('[data-section]', nav).forEach((btn) => {
+      btn.onclick = () => {
+        const sec = SECTIONS.find((s) => s.key === btn.dataset.section);
+        if (!sec || !sec.roles.includes(S().role)) { U.toast('이 메뉴에 접근할 권한이 없습니다.'); return; }
+        goTo(sec.key);
+      };
+    });
+  }
+
+  async function goTo(key) {
+    const sec = SECTIONS.find((s) => s.key === key) || SECTIONS[0];
+    if (!sec.roles.includes(S().role)) { U.toast('권한이 없습니다.'); return; }
+    current = sec.key;
+    $$('.side-item').forEach((b) => b.classList.toggle('active', b.dataset.section === sec.key));
+    $('#panelTitle').textContent = sec.label;
+    if (location.hash !== '#' + sec.key) history.replaceState(null, '', '#' + sec.key);
+    const host = $('#panelRoot');
+    host.innerHTML = '<div class="skeleton" style="height:120px"></div>';
+    try {
+      await sec.render(host);
+    } catch (err) {
+      host.innerHTML = `<div class="empty"><span class="big">⚠️</span>${U.esc(SOP.friendlyError(err))}</div>`;
+    }
+  }
+
+  async function refreshUsers() {
+    try {
+      allUsers = (await store.db.get('/users')) || {};
+      allRoles = (await store.db.get('/roles')) || {};
+    } catch (e) { allUsers = {}; allRoles = {}; }
+  }
+  function roleOf(uid) { return allRoles[uid] || 'user'; }
+  function userLabel(uid) {
+    const u = allUsers[uid];
+    return u ? `${u.name || '이름없음'} (${u.studentId || '학번없음'})` : uid;
+  }
+  function findUidBySid(sid) {
+    for (const uid of Object.keys(allUsers)) {
+      if (allUsers[uid] && allUsers[uid].studentId === sid) return uid;
+    }
+    return null;
+  }
+  function parseUser(u) {
+    const sid = u && u.studentId;
+    return U.parseStudentId(sid) || null;
+  }
+
+  /* ══ shared builders ════════════════════════════════════════════════ */
+  function panelHead(title, desc, extra) {
+    return `<div class="panel-head"><div><h2>${U.esc(title)}</h2><p>${U.esc(desc || '')}</p></div><div class="row" style="gap:8px;flex-wrap:wrap">${extra || ''}</div></div>`;
+  }
+  function stat(k, v, s, cls) {
+    return `<div class="stat ${cls || ''}"><div class="k">${U.esc(k)}</div><div class="v">${U.esc(v)}</div><div class="s">${U.esc(s || '')}</div></div>`;
+  }
+  function table(headers, rows, cls) {
+    if (!rows.length) return '<div class="empty">표시할 항목이 없습니다.</div>';
+    return `<div class="table-wrap"><table class="table ${cls || ''}"><thead><tr>${headers.map((h) => `<th>${U.esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+  }
+  function empty(icon, text) { return `<div class="empty"><span class="big">${icon}</span>${U.esc(text)}</div>`; }
+
+  function userCard(uid, profile, role) {
+    const info = U.parseStudentId(profile && profile.studentId);
+    const banned = null;
+    return `<div class="user-card">
+      ${C.avatarHtml(profile.name, role)}
+      <div class="grow">
+        <div style="font-weight:750">${U.esc(profile.name || '이름없음')} ${C.roleBadge(role)}</div>
+        <div class="kv">${U.esc(info ? info.fullLabel : '학번 미등록')} · ${U.esc(profile.email || '')}</div>
+        <div class="kv mono" style="font-size:11px">uid: ${U.esc(uid)}</div>
+      </div>
+    </div>`;
+  }
+
+  /* ══ overview ═══════════════════════════════════════════════════════ */
+  async function renderOverview(host) {
+    const [notices, sugRoot, bans, access, usage] = await Promise.all([
+      store.db.get('/notices').catch(() => ({})),
+      store.db.get('/suggestions').catch(() => ({})),
+      store.db.get('/bans').catch(() => ({})),
+      C.isAdmin() ? store.db.get('/access').catch(() => ({})) : Promise.resolve({}),
+      store.db.get('/screenTime').catch(() => ({})),
+    ]);
+    const users = Object.values(allUsers).filter(Boolean);
+    const noticeList = Object.values(notices || {}).filter((n) => n && !n.deleted);
+    const openSug = [];
+    Object.keys(sugRoot || {}).forEach((uid) => {
+      Object.values(sugRoot[uid] || {}).forEach((s) => { if (s && s.status !== 'answered' && !s.deleted) openSug.push(s); });
+    });
+    const banCount = Object.keys((bans && bans.uid) || {}).length + Object.keys((bans && bans.ip) || {}).length;
+    const today = U.todayKey();
+    const todayAccess = Object.values(access || {}).filter((a) => a && U.dateKey(a.at) === today);
+
+    let html = panelHead('개요', `${U.roleLabel(S().role)} 권한 · ${S().profile.name || ''}님`);
+    html += `<div class="stat-row">
+      ${stat('전체 계정', String(users.length), '등록된 학생·교직원', 'lav')}
+      ${stat('게시 중 공지', String(noticeList.length), '삭제 제외')}
+      ${stat('미답변 건의', String(openSug.length), openSug.length ? '학생회 확인 필요' : '모두 답변 완료', openSug.length ? 'accent' : 'sage')}
+      ${C.isAdmin() ? stat('오늘 접속', String(todayAccess.length), '페이지 방문 기록', 'sage') : ''}
+      ${C.isAdmin() ? stat('차단 중', String(banCount), 'UID + IP', banCount ? 'accent' : '') : ''}
+    </div>`;
+
+    html += `<div class="admin-grid">
+      <div class="admin-card">
+        <h3>권한 체계</h3>
+        <table class="role-matrix">
+          <thead><tr><th>기능</th><th>관리자</th><th>부관리자</th><th>학생회</th><th>학생</th></tr></thead>
+          <tbody>
+            ${[
+              ['공지 작성', 1, 1, 1, 0],
+              ['상위 권한 글 삭제', 1, 0, 0, 0],
+              ['메시지 삭제', 1, 1, 1, 0],
+              ['시간 제한', 1, 1, 1, 0],
+              ['차단', 1, 1, 0, 0],
+              ['IP 차단', 1, 0, 0, 0],
+              ['탭 관리', 1, 1, 0, 0],
+              ['학번 수정', 1, 1, 0, 0],
+              ['쪽지 전송', 1, 0, 0, 0],
+            ].map((r) => `<tr><td>${r[0]}</td>${[1, 2, 3, 4].map((i) => `<td class="${r[i] ? 'yes' : 'no'}">${r[i] ? 'O' : '—'}</td>`).join('')}</tr>`).join('')}
+          </tbody>
+        </table>
+        <p class="hint" style="margin-top:10px">낮은 권한은 높은 권한의 글·메시지를 수정·삭제할 수 없습니다. 모든 삭제는 소프트 삭제로 기록됩니다.</p>
+      </div>
+      <div class="admin-card">
+        <h3>최근 접속 ${C.isAdmin() ? '' : ''}</h3>
+        ${C.isAdmin() ? recentAccessHtml(access) : '<p class="hint">접속 IP 기록은 관리자만 볼 수 있습니다.</p>'}
+      </div>
+    </div>`;
+
+    host.innerHTML = html;
+  }
+
+  function recentAccessHtml(access) {
+    const list = Object.keys(access || {}).map((k) => ({ key: k, ...access[k] }))
+      .sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, 6);
+    if (!list.length) return '<p class="hint">아직 접속 기록이 없습니다.</p>';
+    return `<div class="list" style="gap:0">${list.map((a) => `
+      <div class="row-item" style="border:0;border-bottom:1px solid color-mix(in srgb, var(--line) 40%, transparent);border-radius:0;padding:9px 4px">
+        <div class="grow"><strong style="font-size:12.8px">${U.esc(a.studentId || '—')}</strong>
+          <div class="sub mono">${U.esc(a.ip)} · ${U.esc(a.path || '/')}</div></div>
+        <span class="muted small">${U.esc(U.rel(a.at))}</span>
+      </div>`).join('')}</div>`;
+  }
+
+  /* ══ notices ════════════════════════════════════════════════════════ */
+  async function renderNotices(host) {
+    const notices = (await store.db.get('/notices')) || {};
+    const list = Object.keys(notices).map((k) => ({ key: k, ...notices[k] }))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const visible = C.isAdmin() ? list : list.filter((n) => !n.deleted);
+
+    host.innerHTML = panelHead('공지사항', '공지를 전송하고 관리합니다. 상위 권한의 공지는 수정·삭제할 수 없습니다.') + `
+      <div class="admin-card">
+        <h3>새 공지 보내기</h3>
+        <div class="form-grid">
+          <div class="field"><label>제목 *</label><input class="input" id="ntTitle" maxlength="80" placeholder="예: 12월 학사 일정 안내" /></div>
+          <div class="field"><label>내용 *</label><textarea class="textarea" id="ntBody" maxlength="2000" placeholder="학생들에게 전달할 내용을 적어 주세요."></textarea></div>
+          <label class="checkline"><input type="checkbox" id="ntPinned" /> 상단 고정</label>
+          <p class="form-error" id="ntErr"></p>
+          <div><button class="btn btn-primary" type="button" id="ntSend">공지 보내기</button></div>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>공지 목록 <span class="badge">${visible.length}</span></h3>
+        <div class="list" style="gap:8px">${visible.length ? visible.map((n) => noticeRow(n)).join('') : empty('📢', '공지가 없습니다.')}</div>
+      </div>`;
+
+    $('#ntSend').onclick = async () => {
+      const title = $('#ntTitle').value.trim();
+      const body = $('#ntBody').value.trim();
+      const err = $('#ntErr');
+      if (!title || !body) { err.textContent = '제목과 내용을 모두 입력해 주세요.'; return; }
+      try {
+        await store.db.push('/notices', {
+          title, body, pinned: $('#ntPinned').checked,
+          authorUid: S().user.uid, authorName: S().profile.name || '관리자', authorRole: S().role,
+          createdAt: Date.now(), deleted: false,
+        });
+        U.toast('공지를 보냈습니다.', 'ok');
+        renderNotices(host);
+      } catch (e) { err.textContent = SOP.friendlyError(e); }
+    };
+
+    $$('[data-nt-action]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const n = list.find((x) => x.key === btn.dataset.key);
+        if (!n) return;
+        const action = btn.dataset.ntAction;
+        const path = '/notices/' + n.key;
+        if (action === 'del') {
+          const ok = await U.confirmDialog({ title: '공지를 삭제할까요?', message: n.title, confirmText: '삭제', danger: true });
+          if (!ok) return;
+          try { await C.mod.softDelete(path, n); U.toast('삭제했습니다. (소프트 삭제)', 'ok'); renderNotices(host); }
+          catch (e) { U.toast(SOP.friendlyError(e)); }
+        } else if (action === 'restore') {
+          try { await C.mod.restore(path, n); U.toast('복구했습니다.', 'ok'); renderNotices(host); }
+          catch (e) { U.toast(SOP.friendlyError(e)); }
+        } else if (action === 'edit') {
+          openNoticeEdit(n);
+        }
+      };
+    });
+  }
+
+  function noticeRow(n) {
+    const can = C.canModerateAuthor(n.authorRole || 'user');
+    return `<div class="row-item ${n.deleted ? 'is-deleted' : ''}" data-key="${U.esc(n.key)}">
+      <div class="grow">
+        <div style="font-weight:700;font-size:13.8px">${n.pinned ? '📌 ' : ''}${U.esc(n.title || '')}
+          ${n.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}</div>
+        <div class="sub">${U.esc(n.authorName || '')} · ${U.roleLabel(n.authorRole || 'user')} · ${U.esc(U.fmtDateTime(n.createdAt))}</div>
+      </div>
+      ${C.isAdmin() && n.deleted ? `<button class="btn btn-sm btn-ghost" type="button" data-nt-action="restore" data-key="${U.esc(n.key)}">복구</button>` : ''}
+      ${!n.deleted && can ? `<button class="btn btn-sm btn-ghost" type="button" data-nt-action="edit" data-key="${U.esc(n.key)}">수정</button>` : ''}
+      ${!n.deleted && can ? `<button class="btn btn-sm btn-danger" type="button" data-nt-action="del" data-key="${U.esc(n.key)}">삭제</button>` : ''}
+    </div>`;
+  }
+
+  function openNoticeEdit(n) {
+    U.modal({
+      title: '공지 수정',
+      wide: true,
+      body: `<div class="form-grid">
+        <div class="field"><label>제목</label><input class="input" id="edTitle" value="${U.escAttr(n.title || '')}" /></div>
+        <div class="field"><label>내용</label><textarea class="textarea" id="edBody" style="min-height:180px">${U.esc(n.body || '')}</textarea></div>
+        <label class="checkline"><input type="checkbox" id="edPinned" ${n.pinned ? 'checked' : ''}/> 상단 고정</label>
+        <p class="form-error" id="edErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '저장', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const title = box.querySelector('#edTitle').value.trim();
+            const body = box.querySelector('#edBody').value.trim();
+            if (!title || !body) { box.querySelector('#edErr').textContent = '제목과 내용을 입력해 주세요.'; return false; }
+            try {
+              await store.db.update('/notices/' + n.key, { title, body, pinned: box.querySelector('#edPinned').checked, editedAt: Date.now(), editedBy: S().user.uid });
+              close(); U.toast('수정했습니다.', 'ok'); goTo('notices');
+            } catch (e) { box.querySelector('#edErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ tabs ════════════════════════════════════════════════════════════ */
+  async function renderTabs(host) {
+    await C.loadSettings();
+    const tabs = C.settings().tabs || {};
+    const rows = C.TABS.filter((t) => t.key !== 'admin');
+    host.innerHTML = panelHead('탭 관리', '학생 포털의 탭과 기능을 켜고 끕니다. 관리자가 끈 탭은 부관리자가 다시 켤 수 없습니다.') + `
+      <div class="admin-card">
+        <div class="list" style="gap:8px">
+          ${rows.map((t) => {
+            const conf = tabs[t.key] || { enabled: true };
+            const enabled = conf.enabled !== false;
+            const adminLock = conf.disabledByRole === 'admin' && S().role !== 'admin';
+            const features = ['schedule', 'info', 'chat', 'reels'].includes(t.key);
+            return `<div class="row-item" style="flex-wrap:wrap">
+              <span style="font-size:17px">${t.icon}</span>
+              <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(t.label)}</div>
+                <div class="sub">${U.esc(t.desc)}${!enabled ? ` · <span style="color:var(--danger)">중지됨 (${U.roleLabel(conf.disabledByRole || 'admin')})</span>` : ''}</div></div>
+              ${features ? `<div class="pill-row" style="gap:10px">
+                ${t.key === 'chat' ? featureToggle(t.key, 'send', '메시지 보내기', conf) : featureToggle(t.key, 'write', '쓰기', conf)}
+              </div>` : ''}
+              <label class="switch" title="${adminLock ? '관리자가 끈 탭은 관리자만 켤 수 있습니다.' : ''}">
+                <input type="checkbox" data-tab-toggle="${t.key}" ${enabled ? 'checked' : ''} ${adminLock ? 'disabled' : ''} />
+                <span></span>
+              </label>
+            </div>`;
+          }).join('')}
+        </div>
+        <p class="hint" style="margin-top:12px">탭을 끄면 학생 화면에서 즉시 사라집니다. (홈은 항상 유지 권장)</p>
+      </div>`;
+
+    $$('[data-tab-toggle]', host).forEach((input) => {
+      input.onchange = async () => {
+        const key = input.dataset.tabToggle;
+        const conf = tabs[key] || {};
+        const enable = input.checked;
+        if (enable && conf.disabledByRole === 'admin' && S().role !== 'admin') {
+          input.checked = false;
+          U.toast('관리자가 끈 탭은 관리자만 다시 켤 수 있습니다.');
+          return;
+        }
+        try {
+          if (enable) await store.db.update('/settings/tabs/' + key, { enabled: true, disabledBy: null, disabledByRole: null, disabledAt: null });
+          else await store.db.update('/settings/tabs/' + key, { enabled: false, disabledBy: S().user.uid, disabledByRole: S().role, disabledAt: Date.now() });
+          await C.loadSettings();
+          U.toast(enable ? '탭을 켰습니다.' : '탭을 껐습니다.', 'ok');
+          renderTabs(host);
+        } catch (e) { input.checked = !input.checked; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+
+    $$('[data-feature-toggle]', host).forEach((input) => {
+      input.onchange = async () => {
+        const [tab, feature] = input.dataset.featureToggle.split(':');
+        try {
+          await store.db.update('/settings/tabs/' + tab + '/features', { [feature]: input.checked });
+          await C.loadSettings();
+          U.toast('기능 설정을 저장했습니다.', 'ok');
+        } catch (e) { input.checked = !input.checked; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  function featureToggle(tab, feature, label, conf) {
+    const on = !(conf.features && conf.features[feature] === false);
+    return `<label class="checkline" style="font-size:12px"><input type="checkbox" data-feature-toggle="${tab}:${feature}" ${on ? 'checked' : ''}/> ${label}</label>`;
+  }
+
+  /* ══ student ids ═════════════════════════════════════════════════════ */
+  async function renderStudentIds(host) {
+    const requestsRaw = (await store.db.get('/studentIdRequests').catch(() => ({}))) || {};
+    const requests = Object.keys(requestsRaw).map((uid) => ({ uid, ...requestsRaw[uid] }))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const pending = requests.filter((r) => r.status === 'pending');
+    const annual = C.settings().annualStudentIdReset || {};
+    const canEdit = S().role === 'admin' || S().role === 'subadmin';
+
+    host.innerHTML = panelHead('학번 관리', '학번을 조회·수정하고, 학생이 요청한 학번 변경을 승인합니다.') + `
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>학번으로 계정 조회</h3>
+          <div class="sid-lookup">
+            <input class="input" id="sidLookup" maxlength="5" inputmode="numeric" placeholder="10224" />
+            <button class="btn btn-primary" type="button" id="sidLookupBtn">조회</button>
+          </div>
+          <div id="sidLookupResult" style="margin-top:12px"></div>
+        </div>
+        <div class="admin-card">
+          <h3>연간 학번 일괄 변경</h3>
+          <p class="hint">진급 시즌에 모든 학생에게 새 학번을 요청합니다.${annual.active ? `<br/><strong>진행 중 · ${annual.year}년</strong> (${U.esc(U.fmtDate(annual.at))} 시작)` : ''}</p>
+          <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+            ${S().role === 'admin' ? (annual.active
+              ? `<button class="btn btn-ghost" type="button" id="annualStop">요청 종료</button>`
+              : `<button class="btn btn-primary" type="button" id="annualStart">학번 변경 요청 시작</button>`) : '<span class="badge">관리자만 가능</span>'}
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-card">
+        <h3>학번 변경 요청 <span class="badge badge-accent">${pending.length} 대기</span></h3>
+        <div class="list" style="gap:8px">
+          ${requests.length ? requests.slice(0, 30).map((r) => `
+            <div class="row-item">
+              <div class="grow">
+                <div style="font-weight:700;font-size:13.6px">${U.esc(r.name || userLabel(r.uid))}
+                  <span class="badge">${U.esc(r.currentId || '—')} → ${U.esc(r.requestedId)}</span>
+                  ${r.status === 'approved' ? '<span class="badge badge-green">승인</span>' : r.status === 'rejected' ? '<span class="badge badge-danger">거절</span>' : '<span class="badge badge-accent">대기</span>'}
+                </div>
+                <div class="sub">${U.esc(r.reason || '사유 없음')} · ${U.esc(U.rel(r.createdAt))}</div>
+              </div>
+              ${r.status === 'pending' ? `
+                <button class="btn btn-sm btn-primary" type="button" data-req-approve="${U.esc(r.uid)}">승인</button>
+                <button class="btn btn-sm btn-ghost" type="button" data-req-reject="${U.esc(r.uid)}">거절</button>` : ''}
+            </div>`).join('') : empty('🪪', '학번 변경 요청이 없습니다.')}
+        </div>
+      </div>`;
+
+    async function doLookup() {
+      const sid = $('#sidLookup').value.trim();
+      const box = $('#sidLookupResult');
+      if (!/^\d{5}$/.test(sid)) { box.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
+      const uid = await store.db.get('/studentIds/' + sid);
+      if (!uid) { box.innerHTML = '<p class="hint">해당 학번으로 등록된 계정이 없습니다.</p>'; return; }
+      const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+      const role = roleOf(uid);
+      box.innerHTML = userCard(uid, profile, role) + `
+        ${canEdit ? `<div class="field" style="margin-top:10px"><label>학번 수정 (관리자·부관리자)</label>
+          <div class="sid-lookup"><input class="input" id="sidEdit" maxlength="5" value="${U.escAttr(profile.studentId || '')}" />
+          <button class="btn btn-sm btn-primary" type="button" id="sidEditBtn">저장</button></div></div>` : ''}`;
+      if (canEdit) {
+        $('#sidEditBtn').onclick = async () => {
+          try {
+            await updateStudentId(uid, profile.studentId, $('#sidEdit').value.trim(), 'manual');
+            await refreshUsers();
+            U.toast('학번을 수정했습니다.', 'ok');
+            doLookup();
+          } catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+      }
+    }
+    $('#sidLookupBtn').onclick = doLookup;
+    $('#sidLookup').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLookup(); });
+
+    if ($('#annualStart')) {
+      $('#annualStart').onclick = async () => {
+        const ok = await U.confirmDialog({
+          title: '학번 일괄 변경 요청',
+          message: '모든 학생에게 새 학번을 요청하는 안내가 표시됩니다. 진행할까요?',
+          confirmText: '시작',
+        });
+        if (!ok) return;
+        try {
+          await store.db.set('/settings/annualStudentIdReset', {
+            active: true, year: new Date().getFullYear(), at: Date.now(), by: S().user.uid, byName: S().profile.name || '',
+          });
+          await C.loadSettings();
+          U.toast('학번 변경 요청을 시작했습니다.', 'ok');
+          renderStudentIds(host);
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    }
+    if ($('#annualStop')) {
+      $('#annualStop').onclick = async () => {
+        try {
+          await store.db.update('/settings/annualStudentIdReset', { active: false, stoppedAt: Date.now(), stoppedBy: S().user.uid });
+          await C.loadSettings();
+          U.toast('요청을 종료했습니다.', 'ok');
+          renderStudentIds(host);
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    }
+
+    $$('[data-req-approve]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.reqApprove;
+        const req = requests.find((r) => r.uid === uid);
+        if (!req) return;
+        try {
+          const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+          await updateStudentId(uid, profile.studentId, req.requestedId, 'request');
+          await store.db.update('/studentIdRequests/' + uid, {
+            status: 'approved', resolvedAt: Date.now(), resolvedBy: S().user.uid,
+          });
+          await refreshUsers();
+          U.toast('학번 변경을 승인했습니다.', 'ok');
+          renderStudentIds(host);
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-req-reject]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.reqReject;
+        try {
+          await store.db.update('/studentIdRequests/' + uid, { status: 'rejected', resolvedAt: Date.now(), resolvedBy: S().user.uid });
+          U.toast('요청을 거절했습니다.', 'ok');
+          renderStudentIds(host);
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  async function updateStudentId(uid, oldSid, newSid, kind) {
+    const info = U.parseStudentId(newSid);
+    if (!info) throw new Error('새 학번은 5자리 숫자여야 합니다. (예: 10224)');
+    const taken = await store.db.get('/studentIds/' + info.studentId);
+    if (taken && taken !== uid) throw new Error('이미 사용 중인 학번입니다.');
+    if (oldSid && oldSid !== info.studentId) {
+      const oldOwner = await store.db.get('/studentIds/' + oldSid);
+      if (oldOwner === uid) await store.db.remove('/studentIds/' + oldSid);
+    }
+    await store.db.set('/studentIds/' + info.studentId, uid);
+    await store.db.update('/users/' + uid, {
+      studentId: info.studentId, grade: info.grade, classNum: info.classNum, number: info.number,
+      studentIdUpdatedAt: Date.now(), studentIdUpdatedBy: S().user.uid,
+    });
+    if (kind === 'manual') {
+      await store.db.update('/studentIdRequests/' + uid, { status: 'resolved-manual', resolvedAt: Date.now(), resolvedBy: S().user.uid }).catch(() => {});
+    }
+  }
+
+  /* ══ access ═════════════════════════════════════════════════════════ */
+  async function renderAccess(host) {
+    const [accessRaw, bansRaw, restrictionsRaw] = await Promise.all([
+      C.isAdmin() ? store.db.get('/access').catch(() => ({})) : Promise.resolve(null),
+      C.isStaff() ? store.db.get('/bans').catch(() => ({})) : Promise.resolve({}),
+      C.isStaff() ? store.db.get('/restrictions').catch(() => ({})) : Promise.resolve({}),
+    ]);
+    const bans = bansRaw || {};
+    const restrictions = restrictionsRaw || { classes: {}, grades: {} };
+    const canIpLogs = C.isAdmin();
+    const canBan = S().role === 'admin' || S().role === 'subadmin';
+
+    let html = panelHead('접근 관리', 'UID·IP 조회와 차단, 학급·학년 제한을 관리합니다.');
+
+    html += `<div class="admin-card">
+      <h3>학번으로 UID 조회</h3>
+      <div class="sid-lookup"><input class="input" id="acLookup" maxlength="5" placeholder="10224" /><button class="btn btn-primary" type="button" id="acLookupBtn">조회</button></div>
+      <div id="acLookupResult" style="margin-top:12px"></div>
+    </div>`;
+
+    if (canIpLogs) {
+      const list = Object.keys(accessRaw || {}).map((k) => ({ key: k, ...accessRaw[k] }))
+        .sort((a, b) => (b.at || 0) - (a.at || 0));
+      const byIp = {};
+      list.forEach((a) => {
+        if (!a || !a.ip) return;
+        const ip = a.ip;
+        const rec = byIp[ip] = byIp[ip] || { ip, count: 0, last: 0, sids: new Set(), uids: new Set() };
+        rec.count += 1; rec.last = Math.max(rec.last, a.at || 0);
+        if (a.studentId) rec.sids.add(a.studentId);
+        if (a.uid) rec.uids.add(a.uid);
+      });
+      const ipRows = Object.values(byIp).sort((a, b) => b.count - a.count).slice(0, 40).map((r) => {
+        const banned = bans.ip && bans.ip[C.ipKey(r.ip)];
+        return `<tr>
+          <td class="ip">${U.esc(r.ip)} ${banned ? '<span class="badge badge-danger">차단</span>' : ''}</td>
+          <td>${U.esc(Array.from(r.sids).slice(0, 3).join(', ') || '—')}</td>
+          <td>${r.count}</td>
+          <td>${U.esc(U.fmtDateTime(r.last))}</td>
+          <td>${canBan ? `<button class="btn btn-sm ${banned ? 'btn-ghost' : 'btn-danger'}" type="button" data-ip-ban="${U.escAttr(r.ip)}">${banned ? '해제' : 'IP 차단'}</button>` : ''}</td>
+        </tr>`;
+      });
+      html += `<div class="admin-card">
+        <h3>IP 접속 기록 <span class="badge">${list.length}건</span></h3>
+        ${table(['IP', '학번', '방문', '최근'], ipRows, 'log-table')}
+        <p class="hint" style="margin-top:10px">UID별 방문 기록은 아래 ‘계정 조회’와 UID 조회에서 확인할 수 있습니다. 방문 기록은 추가 전용으로 저장됩니다.</p>
+      </div>`;
+    }
+
+    // bans
+    const uidBanEntries = Object.keys(bans.uid || {}).map((uid) => ({ uid, ...bans.uid[uid] }));
+    const ipBanEntries = Object.keys(bans.ip || {}).map((k) => ({ key: k, ...bans.ip[k] }));
+    html += `<div class="admin-card">
+      <h3>차단 목록</h3>
+      ${uidBanEntries.length + ipBanEntries.length ? `<div class="list" style="gap:8px">
+        ${uidBanEntries.map((b) => `<div class="row-item">
+          <div class="grow"><div style="font-weight:700;font-size:13px">👤 ${U.esc(userLabel(b.uid))}</div>
+            <div class="sub">${U.esc(U.roleLabel(b.byRole || 'admin'))} 결정 · ${b.until ? U.esc(U.fmtDateTime(b.until)) + '까지' : '영구'} · ${U.esc(b.reason || '사유 없음')}</div></div>
+          ${canUnban(b) ? `<button class="btn btn-sm btn-ghost" type="button" data-unban-uid="${U.escAttr(b.uid)}">해제</button>` : ''}
+        </div>`).join('')}
+        ${ipBanEntries.map((b) => `<div class="row-item">
+          <div class="grow"><div style="font-weight:700;font-size:13px" class="mono">🌐 ${U.esc(b.ip || b.key)}</div>
+            <div class="sub">${U.esc(U.roleLabel(b.byRole || 'admin'))} 결정 · ${b.until ? U.esc(U.fmtDateTime(b.until)) + '까지' : '영구'} · ${U.esc(b.reason || '사유 없음')}</div></div>
+          ${canUnban(b) ? `<button class="btn btn-sm btn-ghost" type="button" data-unban-ip="${U.escAttr(b.ip || '')}">해제</button>` : ''}
+        </div>`).join('')}
+      </div>` : '<p class="hint">현재 차단된 사용자·IP가 없습니다.</p>'}
+    </div>`;
+
+    // restrictions
+    if (S().role === 'admin') {
+      html += `<div class="admin-card">
+        <h3>학급·학년 단위 제한</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <div class="field" style="max-width:120px"><label>학급</label><input class="input" id="rsClass" placeholder="1-2" maxlength="5" /></div>
+          <div class="field" style="max-width:120px"><label>학년</label><input class="input" id="rsGrade" placeholder="1" maxlength="1" inputmode="numeric" /></div>
+          <input class="input" id="rsReason" placeholder="사유 (예: 시험 기간)" style="max-width:240px" />
+          <button class="btn btn-primary" type="button" id="rsAddClass">학급 제한</button>
+          <button class="btn btn-ghost" type="button" id="rsAddGrade">학년 제한</button>
+        </div>
+        <div style="margin-top:12px" class="list">
+          ${Object.keys(restrictions.classes || {}).map((k) => `<div class="row-item"><div class="grow"><strong>${U.esc(k)}</strong><div class="sub">${U.esc(restrictions.classes[k].reason || '사유 없음')} · ${U.esc(U.rel(restrictions.classes[k].at))}</div></div><button class="btn btn-sm btn-ghost" type="button" data-rs-del="classes:${U.escAttr(k)}">해제</button></div>`).join('')}
+          ${Object.keys(restrictions.grades || {}).map((k) => `<div class="row-item"><div class="grow"><strong>${U.esc(k)}학년</strong><div class="sub">${U.esc(restrictions.grades[k].reason || '사유 없음')} · ${U.esc(U.rel(restrictions.grades[k].at))}</div></div><button class="btn btn-sm btn-ghost" type="button" data-rs-del="grades:${U.escAttr(k)}">해제</button></div>`).join('')}
+          ${Object.keys(restrictions.classes || {}).length + Object.keys(restrictions.grades || {}).length === 0 ? '<p class="hint">적용 중인 학급·학년 제한이 없습니다.</p>' : ''}
+        </div>
+      </div>`;
+    }
+
+    host.innerHTML = html;
+
+    // lookup
+    async function lookup() {
+      const sid = $('#acLookup').value.trim();
+      const box = $('#acLookupResult');
+      if (!/^\d{5}$/.test(sid)) { box.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
+      const uid = await store.db.get('/studentIds/' + sid);
+      if (!uid) { box.innerHTML = '<p class="hint">등록된 계정이 없습니다.</p>'; return; }
+      const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+      const role = roleOf(uid);
+      const targetRank = C.rank(role);
+      const canTime = C.canActOn(role, 'timeout');
+      const canBanTarget = C.canActOn(role, 'ban');
+      const banRec = bans.uid && bans.uid[uid];
+      box.innerHTML = userCard(uid, profile, role) + `
+        <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+          ${profile.timeoutUntil > Date.now() ? `<span class="badge badge-danger">시간 제한 ~ ${U.esc(U.fmtDateTime(profile.timeoutUntil))}</span><button class="btn btn-sm btn-ghost" type="button" id="acClearTimeout">해제</button>` : ''}
+          ${banRec ? `<span class="badge badge-danger">차단됨</span>${canUnban(banRec) ? '<button class="btn btn-sm btn-ghost" type="button" id="acUnban">차단 해제</button>' : ''}` : ''}
+          ${canTime ? '<button class="btn btn-sm btn-ghost" type="button" id="acTimeout">시간 제한</button>' : ''}
+          ${canBanTarget ? '<button class="btn btn-sm btn-danger" type="button" id="acBan">계정 차단</button>' : ''}
+        </div>`;
+
+      const clear = $('#acClearTimeout');
+      if (clear) clear.onclick = async () => { try { await C.mod.clearTimeout(uid); U.toast('해제했습니다.', 'ok'); lookup(); } catch (e) { U.toast(SOP.friendlyError(e)); } };
+      const unban = $('#acUnban');
+      if (unban) unban.onclick = async () => { try { await C.mod.unbanUid(uid, banRec); U.toast('차단을 해제했습니다.', 'ok'); lookup(); } catch (e) { U.toast(SOP.friendlyError(e)); } };
+      const tBtn = $('#acTimeout');
+      if (tBtn) tBtn.onclick = () => openTimeoutDialog(uid, profile.name, role, lookup);
+      const bBtn = $('#acBan');
+      if (bBtn) bBtn.onclick = () => openBanDialog(uid, profile.name, role, lookup);
+    }
+    $('#acLookupBtn').onclick = lookup;
+    $('#acLookup').addEventListener('keydown', (e) => { if (e.key === 'Enter') lookup(); });
+
+    $$('[data-ip-ban]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const ip = btn.dataset.ipBan;
+        const key = C.ipKey(ip);
+        const existing = (bans.ip || {})[key];
+        if (existing) {
+          try { await C.mod.unbanIp(ip, existing); U.toast('IP 차단을 해제했습니다.', 'ok'); renderAccess(host); }
+          catch (e) { U.toast(SOP.friendlyError(e)); }
+          return;
+        }
+        U.modal({
+          title: `IP 차단 · ${ip}`,
+          body: `<div class="form-grid">
+            <div class="field"><label>기간</label><select class="select" id="ipMin"><option value="60">1시간</option><option value="1440" selected>24시간</option><option value="10080">7일</option><option value="0">영구</option></select></div>
+            <div class="field"><label>사유</label><input class="input" id="ipReason" maxlength="80" /></div>
+            <p class="form-error" id="ipErr"></p></div>`,
+          actions: [
+            { label: '취소', className: 'btn-ghost' },
+            {
+              label: '차단', className: 'btn-primary', close: false,
+              onClick: async (box, close) => {
+                try {
+                  await C.mod.banIp(ip, Number(box.querySelector('#ipMin').value), box.querySelector('#ipReason').value.trim());
+                  close(); U.toast('IP를 차단했습니다.', 'ok'); renderAccess(host);
+                } catch (e) { box.querySelector('#ipErr').textContent = SOP.friendlyError(e); return false; }
+              },
+            },
+          ],
+        });
+      };
+    });
+
+    $$('[data-unban-uid]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.unbanUid;
+        try { await C.mod.unbanUid(uid, (bans.uid || {})[uid]); U.toast('차단을 해제했습니다.', 'ok'); renderAccess(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-unban-ip]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const ip = btn.dataset.unbanIp;
+        try { await C.mod.unbanIp(ip, (bans.ip || {})[C.ipKey(ip)]); U.toast('IP 차단을 해제했습니다.', 'ok'); renderAccess(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-rs-del]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const [kind, key] = btn.dataset.rsDel.split(':');
+        try {
+          await store.db.remove('/restrictions/' + kind + '/' + key);
+          U.toast('제한을 해제했습니다.', 'ok'); renderAccess(host);
+        } catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    const addClass = $('#rsAddClass');
+    if (addClass) addClass.onclick = async () => {
+      const key = $('#rsClass').value.trim();
+      if (!/^\d-\d{1,2}$/.test(key)) { U.toast('학급은 1-2 형식으로 입력해 주세요.'); return; }
+      try {
+        await store.db.set('/restrictions/classes/' + key, { reason: $('#rsReason').value.trim(), at: Date.now(), by: S().user.uid, byRole: S().role });
+        U.toast('학급을 제한했습니다.', 'ok'); renderAccess(host);
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    const addGrade = $('#rsAddGrade');
+    if (addGrade) addGrade.onclick = async () => {
+      const key = $('#rsGrade').value.trim();
+      if (!/^[1-6]$/.test(key)) { U.toast('학년은 1~6 숫자로 입력해 주세요.'); return; }
+      try {
+        await store.db.set('/restrictions/grades/' + key, { reason: $('#rsReason').value.trim(), at: Date.now(), by: S().user.uid, byRole: S().role });
+        U.toast('학년을 제한했습니다.', 'ok'); renderAccess(host);
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+  }
+
+  function canUnban(banRecord) {
+    if (!banRecord) return false;
+    if (S().role === 'admin') return true;
+    return C.rank(S().role) > C.rank(banRecord.byRole || 'user');
+  }
+
+  function openTimeoutDialog(uid, name, role, after) {
+    U.modal({
+      title: `시간 제한 · ${name || uid.slice(0, 6)}`,
+      body: `<p class="muted small" style="margin-bottom:10px">지정 시간 동안 로그인이 차단됩니다.</p>
+        <div class="form-grid">
+          <div class="field"><label>시간</label><select class="select" id="toMin"><option value="10">10분</option><option value="30" selected>30분</option><option value="60">1시간</option><option value="360">6시간</option><option value="1440">24시간</option></select></div>
+          <div class="field"><label>사유</label><input class="input" id="toReason" maxlength="80" /></div>
+          <p class="form-error" id="toErr"></p></div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '적용', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            try {
+              await C.mod.timeout(uid, Number(box.querySelector('#toMin').value), box.querySelector('#toReason').value.trim(), role);
+              close(); U.toast('시간 제한을 적용했습니다.', 'ok'); if (after) after();
+            } catch (e) { box.querySelector('#toErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+  function openBanDialog(uid, name, role, after) {
+    U.modal({
+      title: `계정 차단 · ${name || uid.slice(0, 6)}`,
+      body: `<div class="form-grid">
+        <div class="field"><label>기간</label><select class="select" id="banMin"><option value="1440">24시간</option><option value="10080">7일</option><option value="0" selected>영구</option></select></div>
+        <div class="field"><label>사유</label><input class="input" id="banReason" maxlength="80" /></div>
+        <p class="form-error" id="banErr"></p></div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '차단', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            try {
+              await C.mod.banUid(uid, Number(box.querySelector('#banMin').value), box.querySelector('#banReason').value.trim(), role);
+              close(); U.toast('차단했습니다.', 'ok'); if (after) after();
+            } catch (e) { box.querySelector('#banErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ timetable settings ═════════════════════════════════════════════ */
+  async function renderTimetableSettings(host) {
+    await C.loadSettings();
+    const st = C.settings();
+    const allowed = (st.timetable && st.timetable.allowedSchools) || {};
+    const blocked = (st.timetable && st.timetable.blockedClasses) || {};
+    host.innerHTML = panelHead('시간표 설정', '시간표 조회를 허용할 학교와 차단할 학급을 관리합니다.') + `
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>기본 학교</h3>
+          <div class="sid-lookup"><input class="input" id="ttSchool" value="${U.escAttr(st.schoolName || cfg.defaultSchool)}" style="max-width:260px;font-family:var(--font)" />
+            <button class="btn btn-primary" type="button" id="ttSchoolSave">저장</button></div>
+          <p class="hint" style="margin-top:10px">학생 시간표는 이 학교 기준으로 조회됩니다. (컴시간 알리미에 등록된 이름)</p>
+        </div>
+        <div class="admin-card">
+          <h3>허용 학교</h3>
+          <div class="sid-lookup"><input class="input" id="ttAllowed" placeholder="중계중학교" style="font-family:var(--font)" /><button class="btn btn-primary" type="button" id="ttAllowedAdd">추가</button></div>
+          <div class="list" style="margin-top:10px;gap:6px">
+            ${Object.keys(allowed).map((k) => `<div class="row-item" style="padding:8px 10px"><div class="grow">${U.esc(k)}</div><button class="btn btn-sm btn-ghost" type="button" data-tt-remove="allowed:${U.escAttr(k)}">삭제</button></div>`).join('') || '<p class="hint">등록된 학교가 없습니다. (비어 있으면 제한 없음)</p>'}
+          </div>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>차단 학급</h3>
+        <div class="sid-lookup"><input class="input" id="ttBlocked" placeholder="1-2" maxlength="5" /><button class="btn btn-primary" type="button" id="ttBlockedAdd">차단</button></div>
+        <div class="list" style="margin-top:10px;gap:6px">
+          ${Object.keys(blocked).map((k) => `<div class="row-item" style="padding:8px 10px"><div class="grow">${U.esc(k)}</div><button class="btn btn-sm btn-ghost" type="button" data-tt-remove="blocked:${U.escAttr(k)}">해제</button></div>`).join('') || '<p class="hint">차단된 학급이 없습니다.</p>'}
+        </div>
+      </div>`;
+
+    $('#ttSchoolSave').onclick = async () => {
+      try { await store.db.set('/settings/schoolName', $('#ttSchool').value.trim()); await C.loadSettings(); U.toast('저장했습니다.', 'ok'); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $('#ttAllowedAdd').onclick = async () => {
+      const v = $('#ttAllowed').value.trim();
+      if (!v) return;
+      try { await store.db.set('/settings/timetable/allowedSchools/' + v, true); await C.loadSettings(); U.toast('추가했습니다.', 'ok'); renderTimetableSettings(host); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $('#ttBlockedAdd').onclick = async () => {
+      const v = $('#ttBlocked').value.trim();
+      if (!/^\d-\d{1,2}$/.test(v)) { U.toast('1-2 형식으로 입력해 주세요.'); return; }
+      try { await store.db.set('/settings/timetable/blockedClasses/' + v, true); await C.loadSettings(); U.toast('차단했습니다.', 'ok'); renderTimetableSettings(host); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $$('[data-tt-remove]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const [kind, key] = btn.dataset.ttRemove.split(':');
+        const path = kind === 'allowed' ? '/settings/timetable/allowedSchools/' : '/settings/timetable/blockedClasses/';
+        try { await store.db.remove(path + key); await C.loadSettings(); U.toast('적용했습니다.', 'ok'); renderTimetableSettings(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  /* ══ per-user limits ════════════════════════════════════════════════ */
+  async function renderUserLimits(host) {
+    host.innerHTML = panelHead('학생별 탭 이용 제한', '학번으로 학생을 찾아 특정 탭이나 채팅 쓰기만 막을 수 있습니다.') + `
+      <div class="admin-card">
+        <h3>학생 찾기</h3>
+        <div class="sid-lookup"><input class="input" id="ulSid" maxlength="5" placeholder="10224" /><button class="btn btn-primary" type="button" id="ulFind">조회</button></div>
+        <div id="ulResult" style="margin-top:14px"></div>
+      </div>`;
+
+    $('#ulFind').onclick = async () => {
+      const sid = $('#ulSid').value.trim();
+      const hostBox = $('#ulResult');
+      if (!/^\d{5}$/.test(sid)) { hostBox.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
+      const uid = await store.db.get('/studentIds/' + sid);
+      if (!uid) { hostBox.innerHTML = '<p class="hint">해당 학번의 계정이 없습니다.</p>'; return; }
+      const profile = allUsers[uid] || (await store.db.get('/users/' + uid)) || {};
+      const blocks = profile.blocks || {};
+      hostBox.innerHTML = userCard(uid, profile, roleOf(uid)) + `
+        <div class="list" style="margin-top:12px;gap:6px">
+          ${C.TABS.filter((t) => t.key !== 'home' && t.key !== 'admin').map((t) => `
+            <div class="row-item" style="padding:9px 11px">
+              <span>${t.icon}</span><div class="grow">${U.esc(t.label)}</div>
+              <label class="switch"><input type="checkbox" data-block="${t.key}" ${blocks[t.key] ? 'checked' : ''}/><span></span></label>
+            </div>`).join('')}
+          <div class="row-item" style="padding:9px 11px"><span>💬</span><div class="grow">채팅 메시지 보내기 금지</div>
+            <label class="switch"><input type="checkbox" data-block="chat_send" ${blocks['chat_send'] ? 'checked' : ''}/><span></span></label></div>
+        </div>
+        <p class="hint" style="margin-top:10px">스위치를 켜면 해당 탭/기능이 차단됩니다.</p>`;
+
+      $$('[data-block]', hostBox).forEach((input) => {
+        input.onchange = async () => {
+          const key = input.dataset.block;
+          try {
+            await store.db.update('/users/' + uid + '/blocks', { [key]: input.checked ? true : null });
+            profile.blocks = profile.blocks || {};
+            if (input.checked) profile.blocks[key] = true; else delete profile.blocks[key];
+            allUsers[uid] = profile;
+            U.toast('저장했습니다.', 'ok');
+          } catch (e) { input.checked = !input.checked; U.toast(SOP.friendlyError(e)); }
+        };
+      });
+    };
+  }
+
+  /* ══ messages ═══════════════════════════════════════════════════════ */
+  async function renderMessages(host) {
+    const sent = (await store.db.get('/messages').catch(() => ({}))) || {};
+    const list = Object.keys(sent).map((k) => ({ key: k, ...sent[k] })).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 20);
+    host.innerHTML = panelHead('쪽지 전송', '특정 학생, 학년, 반 전체에 쪽지를 보냅니다. 받은 사람만 내용을 볼 수 있습니다.') + `
+      <div class="admin-card">
+        <h3>새 쪽지</h3>
+        <div class="form-grid two">
+          <div class="field"><label>대상</label>
+            <select class="select" id="dmType"><option value="uid">학번</option><option value="class">반</option><option value="grade">학년</option><option value="all">전체</option></select></div>
+          <div class="field"><label>값</label><input class="input" id="dmValue" placeholder="10224 또는 1-2 또는 1" /></div>
+        </div>
+        <div class="form-grid" style="margin-top:12px">
+          <div class="field"><label>제목 *</label><input class="input" id="dmTitle" maxlength="80" /></div>
+          <div class="field"><label>내용 *</label><textarea class="textarea" id="dmBody" maxlength="1500"></textarea></div>
+          <p class="form-error" id="dmErr"></p>
+          <div><button class="btn btn-primary" type="button" id="dmSend">쪽지 보내기</button></div>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>최근 보낸 쪽지 <span class="badge">${list.length}</span></h3>
+        <div class="list" style="gap:8px">
+          ${list.length ? list.map((m) => `<div class="row-item">
+            <div class="grow"><div style="font-weight:700;font-size:13.4px">${U.esc(m.title || '')}</div>
+              <div class="sub">${U.esc(targetLabel(m.to))} · ${U.esc(U.fmtDateTime(m.createdAt))}</div></div>
+            <span class="badge">${U.esc(m.fromName || '')}</span>
+          </div>`).join('') : '<p class="hint">보낸 쪽지가 없습니다.</p>'}
+        </div>
+      </div>`;
+
+    $('#dmSend').onclick = async () => {
+      const type = $('#dmType').value;
+      const value = $('#dmValue').value.trim();
+      const title = $('#dmTitle').value.trim();
+      const body = $('#dmBody').value.trim();
+      const err = $('#dmErr');
+      if (!title || !body) { err.textContent = '제목과 내용을 입력해 주세요.'; return; }
+      try {
+        const recipients = await recipientsFor(type, value);
+        if (!recipients.length) { err.textContent = '해당하는 받는 사람이 없습니다.'; return; }
+        const key = await store.db.push('/messages', {
+          title, body, fromUid: S().user.uid, fromName: S().profile.name || '관리자', byRole: S().role,
+          to: { type, value: type === 'class' ? value : type === 'grade' ? Number(value) : value },
+          createdAt: Date.now(), readBy: {},
+        });
+        const patch = {};
+        recipients.forEach((uid) => { patch[uid + '/' + key] = true; });
+        await store.db.update('/inbox', patch);
+        U.toast(`${recipients.length}명에게 쪽지를 보냈습니다.`, 'ok');
+        renderMessages(host);
+      } catch (e) { err.textContent = SOP.friendlyError(e); }
+    };
+  }
+
+  function targetLabel(to) {
+    if (!to) return '대상 없음';
+    if (to.type === 'uid') return `학번 ${to.value} 계정`;
+    if (to.type === 'class') return `${to.value}반 전체`;
+    if (to.type === 'grade') return `${to.value}학년 전체`;
+    return '전체';
+  }
+
+  async function recipientsFor(type, value) {
+    if (type === 'uid') {
+      if (!/^\d{5}$/.test(value)) throw new Error('학번은 5자리 숫자입니다.');
+      const uid = await store.db.get('/studentIds/' + value);
+      return uid ? [uid] : [];
+    }
+    const users = allUsers && Object.keys(allUsers).length ? allUsers : (await store.db.get('/users')) || {};
+    return Object.keys(users).filter((uid) => {
+      const u = users[uid] || {};
+      if (type === 'all') return true;
+      if (type === 'grade') return Number(u.grade) === Number(value);
+      if (type === 'class') return `${u.grade}-${u.classNum}` === value;
+      return false;
+    });
+  }
+
+  /* ══ accounts ═══════════════════════════════════════════════════════ */
+  async function renderAccounts(host) {
+    await refreshUsers();
+    const users = Object.keys(allUsers).map((uid) => ({ uid, ...allUsers[uid] }));
+    const grades = Array.from(new Set(users.map((u) => u.grade).filter((g) => g))).sort();
+    host.innerHTML = panelHead('계정 조회', '계정을 학년·반으로 필터링하고 역할을 관리합니다.') + `
+      <div class="admin-card">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <select class="select" id="accGrade" style="max-width:130px"><option value="">전체 학년</option>${grades.map((g) => `<option value="${g}">${g}학년</option>`).join('')}</select>
+          <input class="input" id="accClass" placeholder="반 (예: 2)" style="max-width:130px" inputmode="numeric" />
+          <input class="input" id="accSearch" placeholder="이름 또는 학번" style="max-width:220px" />
+          <button class="btn btn-primary" type="button" id="accApply">적용</button>
+          <span class="muted small" id="accCount"></span>
+        </div>
+        <div id="accTable" style="margin-top:14px"></div>
+      </div>`;
+
+    function draw() {
+      const g = $('#accGrade').value;
+      const c = $('#accClass').value.trim();
+      const q = $('#accSearch').value.trim().toLowerCase();
+      const filtered = users.filter((u) => {
+        if (g && String(u.grade) !== String(g)) return false;
+        if (c && String(u.classNum) !== String(c)) return false;
+        if (q && !(`${u.name || ''}`.toLowerCase().includes(q) || String(u.studentId || '').includes(q))) return false;
+        return true;
+      }).sort((a, b) => String(a.grade).localeCompare(String(b.grade)) || String(a.classNum).localeCompare(String(b.classNum)) || String(a.number).localeCompare(String(b.number)));
+      $('#accCount').textContent = `${filtered.length}명`;
+      $('#accTable').innerHTML = table(
+        ['이름', '학번', '역할', '상태', '역할 변경'],
+        filtered.slice(0, 200).map((u) => {
+          const role = roleOf(u.uid);
+          const banned = (role && false) || false;
+          return `<tr>
+            <td>${U.esc(u.name || '—')}</td>
+            <td class="mono">${U.esc(u.studentId || '—')}</td>
+            <td>${C.roleBadge(role)}</td>
+            <td>${u.timeoutUntil > Date.now() ? '<span class="badge badge-danger">시간제한</span>' : '<span class="badge badge-green">정상</span>'}</td>
+            <td><select class="select" data-role-select="${U.escAttr(u.uid)}" style="padding:4px 26px 4px 8px;font-size:12px;max-width:110px">
+              ${['user', 'studentcouncil', 'subadmin', 'admin'].map((r) => `<option value="${r}" ${r === role ? 'selected' : ''}>${U.roleLabel(r)}</option>`).join('')}
+            </select></td>
+          </tr>`;
+        })
+      );
+      $$('[data-role-select]').forEach((sel) => {
+        sel.onchange = async () => {
+          const uid = sel.dataset.roleSelect;
+          const role = sel.value;
+          if (uid === S().user.uid && role !== 'admin') {
+            const ok = await U.confirmDialog({ title: '내 관리자 권한을 해제할까요?', message: '해제하면 관리자 콘솔에 다시 접근할 수 없습니다.', confirmText: '해제', danger: true });
+            if (!ok) { sel.value = 'admin'; return; }
+          }
+          try {
+            if (role === 'user') await store.db.remove('/roles/' + uid);
+            else await store.db.set('/roles/' + uid, role);
+            allRoles[uid] = role;
+            U.toast(`${userLabel(uid)} → ${U.roleLabel(role)}`, 'ok');
+          } catch (e) { U.toast(SOP.friendlyError(e)); draw(); }
+        };
+      });
+    }
+    $('#accApply').onclick = draw;
+    $('#accSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') draw(); });
+    draw();
+  }
+
+  /* ══ reels domains ═════════════════════════════════════════════════ */
+  async function renderReels(host) {
+    await C.loadSettings();
+    const map = C.settings().allowedReelsDomains || {};
+    const list = Object.keys(map).map((k) => ({ key: k, domain: map[k] })).filter((e) => typeof e.domain === 'string' && e.domain);
+    host.innerHTML = panelHead('릴스 공유 도메인', '학생이 릴스로 공유할 수 있는 도메인만 허용합니다.') + `
+      <div class="admin-card">
+        <div class="sid-lookup">
+          <input class="input" id="rlDomain" placeholder="instagram.com" style="max-width:260px;font-family:var(--mono)" />
+          <button class="btn btn-primary" type="button" id="rlAdd">추가</button>
+        </div>
+        <div class="list" style="margin-top:12px;gap:6px">
+          ${list.length ? list.map((e) => `<div class="row-item" style="padding:9px 11px"><div class="grow mono">${U.esc(e.domain)}</div><button class="btn btn-sm btn-ghost" type="button" data-rl-del="${U.escAttr(e.key)}">삭제</button></div>`).join('') : '<p class="hint">허용 도메인이 없습니다. 학생은 릴스를 공유할 수 없습니다.</p>'}
+        </div>
+        <p class="hint" style="margin-top:10px">하위 도메인도 허용됩니다. (예: m.youtube.com)</p>
+      </div>`;
+
+    $('#rlAdd').onclick = async () => {
+      let v = $('#rlDomain').value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '');
+      if (!v || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { U.toast('도메인 형식으로 입력해 주세요. (예: instagram.com)'); return; }
+      try {
+        await store.db.set('/settings/allowedReelsDomains/' + v.replace(/\./g, '_'), v);
+        await C.loadSettings(); U.toast('추가했습니다.', 'ok'); renderReels(host);
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $$('[data-rl-del]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        try { await store.db.remove('/settings/allowedReelsDomains/' + btn.dataset.rlDel); await C.loadSettings(); U.toast('삭제했습니다.', 'ok'); renderReels(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  /* ══ screen time ════════════════════════════════════════════════════ */
+  async function renderScreenTime(host) {
+    await C.loadSettings();
+    const st = C.settings().screenTime || {};
+    const usageRaw = (await store.db.get('/screenTime').catch(() => ({}))) || {};
+    const today = U.todayKey();
+    const rows = Object.keys(usageRaw).map((uid) => {
+      const rec = (usageRaw[uid] || {})[today] || {};
+      return { uid, seconds: rec.seconds || 0, extraMin: rec.extraMin || 0, lastAt: rec.lastAt || 0 };
+    }).filter((r) => r.seconds > 0).sort((a, b) => b.seconds - a.seconds);
+
+    host.innerHTML = panelHead('스크린타임', '하루 이용 한도와 기간별(예: 시험기간) 한도를 설정합니다. 학생은 한도 소진 후 스스로 시간을 추가할 수 있습니다.') + `
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>기본 하루 한도</h3>
+          <div class="row" style="gap:9px;flex-wrap:wrap">
+            <input class="input" id="stDaily" type="number" min="0" max="1440" value="${Number(st.dailyLimitMin || 0)}" style="max-width:120px" />
+            <span class="muted small">분 (0 = 제한 없음)</span>
+            <button class="btn btn-primary btn-sm" type="button" id="stDailySave">저장</button>
+          </div>
+          <hr class="divider" style="margin:16px 0" />
+          <h3>자발적 시간 추가</h3>
+          <label class="checkline"><input type="checkbox" id="stAllow" ${st.allowExtension !== false ? 'checked' : ''}/> 학생이 직접 시간 추가 허용</label>
+          <div class="row" style="gap:9px;margin-top:10px;flex-wrap:wrap">
+            <div class="field" style="max-width:120px"><label>1회 추가(분)</label><input class="input" id="stStep" type="number" min="1" max="120" value="${Number(st.extensionStepMin || 10)}" /></div>
+            <div class="field" style="max-width:120px"><label>최대 추가(분)</label><input class="input" id="stMax" type="number" min="0" max="600" value="${Number(st.maxExtensionMin || 60)}" /></div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="button" id="stExtSave" style="margin-top:10px">저장</button>
+        </div>
+        <div class="admin-card">
+          <h3>기간별 한도</h3>
+          <div class="form-grid">
+            <div class="form-grid two">
+              <div class="field"><label>시작일</label><input class="input" type="date" id="stFrom" /></div>
+              <div class="field"><label>종료일</label><input class="input" type="date" id="stTo" /></div>
+            </div>
+            <div class="form-grid two">
+              <div class="field"><label>한도(분)</label><input class="input" type="number" id="stLimit" min="0" max="1440" value="10" /></div>
+              <div class="field"><label>이름</label><input class="input" id="stLabel" placeholder="시험기간" maxlength="20" /></div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="button" id="stSchedAdd">기간 한도 추가</button>
+          </div>
+          <div class="list" style="margin-top:12px;gap:6px">
+            ${(st.schedules || []).map((s, i) => `<div class="row-item" style="padding:9px 11px"><div class="grow"><strong>${U.esc(s.label || '기간 한도')}</strong>
+              <div class="sub">${U.esc(s.from)} ~ ${U.esc(s.to)} · ${Number(s.limitMin)}분</div></div>
+              <button class="btn btn-sm btn-ghost" type="button" data-st-del="${i}">삭제</button></div>`).join('') || '<p class="hint">등록된 기간 한도가 없습니다.</p>'}
+          </div>
+        </div>
+      </div>
+      <div class="admin-card">
+        <h3>오늘 사용 현황 <span class="badge">${U.esc(today)}</span></h3>
+        ${rows.length ? table(['학생', '사용 시간', '추가', '최근'], rows.slice(0, 100).map((r) => `<tr>
+          <td>${U.esc(userLabel(r.uid))}</td><td>${U.esc(U.fmtDuration(r.seconds))}</td><td>${r.extraMin}분</td>
+          <td>${r.lastAt ? U.esc(U.rel(r.lastAt)) : '—'}</td></tr>`)) : '<p class="hint">오늘 기록이 없습니다.</p>'}
+      </div>`;
+
+    $('#stDailySave').onclick = async () => {
+      try { await store.db.update('/settings/screenTime', { dailyLimitMin: Number($('#stDaily').value || 0) }); await C.loadSettings(); U.toast('저장했습니다.', 'ok'); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $('#stExtSave').onclick = async () => {
+      try {
+        await store.db.update('/settings/screenTime', {
+          allowExtension: $('#stAllow').checked,
+          extensionStepMin: Number($('#stStep').value || 10),
+          maxExtensionMin: Number($('#stMax').value || 60),
+        });
+        await C.loadSettings(); U.toast('저장했습니다.', 'ok');
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $('#stSchedAdd').onclick = async () => {
+      const from = $('#stFrom').value, to = $('#stTo').value;
+      if (!from || !to) { U.toast('시작일과 종료일을 선택해 주세요.'); return; }
+      const schedules = (C.settings().screenTime.schedules || []).slice();
+      schedules.push({ from, to, limitMin: Number($('#stLimit').value || 0), label: $('#stLabel').value.trim() || '기간 한도' });
+      try { await store.db.set('/settings/screenTime/schedules', schedules); await C.loadSettings(); U.toast('추가했습니다.', 'ok'); renderScreenTime(host); }
+      catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+    $$('[data-st-del]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const schedules = (C.settings().screenTime.schedules || []).slice();
+        schedules.splice(Number(btn.dataset.stDel), 1);
+        try { await store.db.set('/settings/screenTime/schedules', schedules); await C.loadSettings(); U.toast('삭제했습니다.', 'ok'); renderScreenTime(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  /* ══ settings ═══════════════════════════════════════════════════════ */
+  async function renderSettings(host) {
+    await C.loadSettings();
+    const st = C.settings();
+    host.innerHTML = panelHead('설정', '학교 기본값과 외부 링크를 관리합니다.') + `
+      <div class="admin-grid">
+        <div class="admin-card">
+          <h3>기본 정보</h3>
+          <div class="form-grid">
+            <div class="field"><label>학교 이름 (시간표 조회 기준)</label><input class="input" id="setSchool" value="${U.escAttr(st.schoolName || '')}" /></div>
+            <div class="field"><label>문제 풀이(Padlet) 주소</label><input class="input" id="setPadlet" value="${U.escAttr(st.padletUrl || '')}" placeholder="https://padlet.com/..." /></div>
+            <div><button class="btn btn-primary" type="button" id="setSave">저장</button></div>
+          </div>
+        </div>
+        <div class="admin-card">
+          <h3>연결 상태</h3>
+          <div class="list" style="gap:6px">
+            <div class="row-item" style="padding:9px 11px"><div class="grow">데이터 백엔드</div><span class="badge ${store.mode === 'demo' ? 'badge-accent' : 'badge-green'}">${store.mode === 'demo' ? '미리보기(데모)' : 'Firebase RTDB'}</span></div>
+            <div class="row-item" style="padding:9px 11px"><div class="grow">프로젝트</div><span class="mono small">${U.esc(cfg.firebase.projectId || '—')}</span></div>
+            <div class="row-item" style="padding:9px 11px"><div class="grow">시간표 API</div><span class="mono small">${U.esc(cfg.timetableApiUrl || '미설정')}</span></div>
+          </div>
+          <p class="hint" style="margin-top:10px">시간표 API 주소는 <code>firebase-config.js</code>의 <code>SOP_ENDPOINTS.timetableApiUrl</code>에서 설정합니다.</p>
+        </div>
+      </div>`;
+
+    $('#setSave').onclick = async () => {
+      try {
+        await store.db.update('/settings', {
+          schoolName: $('#setSchool').value.trim(),
+          padletUrl: $('#setPadlet').value.trim(),
+        });
+        await C.loadSettings();
+        U.toast('저장했습니다.', 'ok');
+      } catch (e) { U.toast(SOP.friendlyError(e)); }
+    };
+  }
+})();

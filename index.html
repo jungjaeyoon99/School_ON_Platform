@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#F9F6F0" />
+<meta name="description" content="중계중학교 학생 포털 — 공지, 시간표, 스케줄, 정보 공유, 전학년 채팅, 건의함을 한 곳에서." />
+<title>중계 온(ON) — 중계중학교 학생 포털</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23FA612D'/%3E%3Ctext x='32' y='43' font-size='32' font-family='sans-serif' font-weight='700' text-anchor='middle' fill='white'%3E온%3C/text%3E%3C/svg%3E" />
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.css" />
+<link rel="stylesheet" href="css/base.css" />
+<link rel="stylesheet" href="css/student.css" />
+</head>
+<body>
+<div class="setup-banner" id="setupBanner" hidden>
+  <span>⚙️</span>
+  <span class="grow">Firebase가 아직 연결되지 않았습니다. <code>firebase-config.js</code>에 프로젝트 설정을 넣고 <code>database.rules.json</code>을 게시하면 실제 데이터로 동작합니다.</span>
+  <button class="btn btn-sm" id="setupDemoBtn" type="button">미리보기 모드로 보기</button>
+</div>
+
+<div class="app-shell">
+  <header class="app-header">
+    <div class="wrap">
+      <a class="brand" href="./" aria-label="중계 온 홈">
+        <span class="brand-mark">온</span>
+        <span>중계 온<span class="on">ON</span></span>
+      </a>
+      <nav class="header-nav" id="headerNav" aria-label="주요 메뉴"></nav>
+      <div class="header-tools">
+        <button class="btn btn-icon" data-theme-toggle type="button" aria-label="다크 모드 전환" title="다크 모드로">🌙</button>
+        <button class="user-chip" id="userChip" type="button" hidden>
+          <span class="avatar role-user" id="userAvatar">?</span>
+          <span class="name" id="userName">학생</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="wrap">
+      <!-- ── Auth ─────────────────────────────────────────────────────── -->
+      <section id="authScreen" class="auth-screen" hidden>
+        <div class="auth-card glass">
+          <div class="auth-hero">
+            <span class="brand-mark">온</span>
+            <h1>중계 온<span style="color:var(--label);font-size:.5em;letter-spacing:.12em;vertical-align:6px">ON</span></h1>
+            <p>중계중학교 학생 포털 · 학번 하나로 시작하세요</p>
+          </div>
+          <div class="auth-tabs" role="tablist">
+            <button type="button" data-auth-tab="login" class="active" role="tab">로그인</button>
+            <button type="button" data-auth-tab="signup" role="tab">회원가입</button>
+          </div>
+
+          <form class="auth-form" id="loginForm" autocomplete="on">
+            <div class="field">
+              <label for="loginEmail">이메일</label>
+              <input class="input" type="email" id="loginEmail" name="email" placeholder="student@example.com" autocomplete="username" required />
+            </div>
+            <div class="field">
+              <label for="loginPassword">비밀번호</label>
+              <input class="input" type="password" id="loginPassword" name="password" placeholder="6자 이상" autocomplete="current-password" required />
+            </div>
+            <p class="form-error" id="loginError" role="alert"></p>
+            <button class="btn btn-primary btn-block" type="submit" id="loginBtn">로그인</button>
+            <div class="auth-foot">
+              <button type="button" class="btn btn-ghost btn-sm" id="resetPasswordBtn">비밀번호를 잊으셨나요?</button>
+            </div>
+          </form>
+
+          <form class="auth-form" id="signupForm" autocomplete="on" hidden>
+            <div class="field">
+              <label for="signupName">이름</label>
+              <input class="input" type="text" id="signupName" name="name" placeholder="홍길동" autocomplete="name" required maxlength="20" />
+            </div>
+            <div class="field">
+              <label for="signupStudentId">학번 (5자리)</label>
+              <input class="input mono" type="text" id="signupStudentId" name="studentId" placeholder="10224" inputmode="numeric" pattern="\d{5}" maxlength="5" required />
+              <div class="sid-hint" id="sidHint">학년·반·번호 5자리 (예: <b>10224</b> = 1학년 2반 24번)</div>
+            </div>
+            <div class="field">
+              <label for="signupEmail">이메일</label>
+              <input class="input" type="email" id="signupEmail" name="email" placeholder="student@example.com" autocomplete="username" required />
+            </div>
+            <div class="field">
+              <label for="signupPassword">비밀번호</label>
+              <input class="input" type="password" id="signupPassword" name="password" placeholder="6자 이상" autocomplete="new-password" minlength="6" required />
+            </div>
+            <p class="form-error" id="signupError" role="alert"></p>
+            <button class="btn btn-primary btn-block" type="submit" id="signupBtn">학번으로 가입하기</button>
+          </form>
+
+          <div class="demo-box" id="demoBox" hidden>
+            <p>🔎 미리보기 모드 — 역할을 골라 화면을 둘러볼 수 있습니다. (데모 데이터)</p>
+            <div class="demo-roles">
+              <button type="button" class="btn btn-ghost" data-demo-role="user">학생 · 김민서</button>
+              <button type="button" class="btn btn-ghost" data-demo-role="studentcouncil">학생회 · 윤도현</button>
+              <button type="button" class="btn btn-ghost" data-demo-role="subadmin">부관리자 · 오세린</button>
+              <button type="button" class="btn btn-ghost" data-demo-role="admin">관리자 · 한지우</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── App ──────────────────────────────────────────────────────── -->
+      <div id="appRoot" hidden>
+        <!-- Home -->
+        <section class="tab-page" data-tab-page="home">
+          <div class="stack">
+            <div class="hero">
+              <div class="greet" id="homeGreet">안녕하세요</div>
+              <h1 id="homeTitle">오늘도 중계 온</h1>
+              <p class="sub" id="homeSub">오늘의 공지와 우리 반 시간표를 한 번에 확인하세요.</p>
+              <div class="hero-meta">
+                <span class="hero-glass" id="homeToday">📅 오늘</span>
+                <span class="hero-glass" id="homeClass">🏫 1학년 2반</span>
+                <span class="hero-glass" id="homeScreenTime">⏱️ 이용 시간</span>
+              </div>
+            </div>
+
+            <div class="grid two" style="align-items:start">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <span class="section-label">공지사항</span>
+                    <div class="card-title" style="margin-top:6px">가장 최근 공지</div>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" data-goto="notices" type="button">전체 보기</button>
+                </div>
+                <div id="homeNotice"><div class="skeleton"></div></div>
+              </div>
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <span class="section-label">쪽지</span>
+                    <div class="card-title" style="margin-top:6px">받은 쪽지 <span class="badge badge-accent" id="dmUnreadBadge" hidden>0</span></div>
+                  </div>
+                  <button class="btn btn-sm btn-ghost" data-goto="home" id="dmRefresh" type="button">새로고침</button>
+                </div>
+                <div id="homeMessages" class="list"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <span class="section-label">오늘의 시간표</span>
+                  <div class="card-title" style="margin-top:6px" id="homeTtTitle">오늘 수업</div>
+                </div>
+                <button class="btn btn-sm btn-ghost" data-goto="timetable" type="button">시간표 전체</button>
+              </div>
+              <div id="homeTimetable"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <span class="section-label">다가오는 일정</span>
+                  <div class="card-title" style="margin-top:6px">3일 안의 학급 스케줄</div>
+                </div>
+                <button class="btn btn-sm btn-ghost" data-goto="schedule" type="button">스케줄</button>
+              </div>
+              <div id="homeSchedule" class="list"></div>
+            </div>
+
+            <div>
+              <div class="section-head"><h2>바로 가기</h2></div>
+              <div class="quick-grid" id="homeQuick"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Notices -->
+        <section class="tab-page" data-tab-page="notices">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Notices</span>
+                <h2>공지사항</h2>
+                <p class="lead">학교와 학생회의 모든 공지를 확인하세요.</p>
+              </div>
+              <button class="btn btn-sm btn-ghost" id="noticesAdminBtn" type="button" hidden>＋ 관리 콘솔에서 작성</button>
+            </div>
+            <div id="noticeList" class="list"><div class="skeleton"></div></div>
+          </div>
+        </section>
+
+        <!-- Timetable -->
+        <section class="tab-page" data-tab-page="timetable">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Timetable</span>
+                <h2>시간표</h2>
+                <p class="lead" id="ttLead">컴시간 알리미에서 우리 반 시간표를 불러옵니다.</p>
+              </div>
+              <div class="week-toggle" id="weekToggle">
+                <button type="button" data-week="0" class="active">이번 주</button>
+                <button type="button" data-week="1">다음 주</button>
+              </div>
+            </div>
+            <div class="card" id="timetableCard">
+              <div id="timetableRoot"><div class="skeleton"></div></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Schedule -->
+        <section class="tab-page" data-tab-page="schedule">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Class Schedule</span>
+                <h2>스케줄 <span class="badge badge-lav" id="scheduleClassBadge">1-2</span></h2>
+                <p class="lead">우리 반 일정만 모아 봅니다. (다른 반 일정은 보이지 않아요)</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="addScheduleBtn" type="button">＋ 일정 추가</button>
+            </div>
+            <div id="scheduleList" class="stack"><div class="skeleton"></div></div>
+          </div>
+        </section>
+
+        <!-- Info sharing -->
+        <section class="tab-page" data-tab-page="info">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Info Board</span>
+                <h2>정보 공유</h2>
+                <p class="lead">공부 팁, 시험 스타일, 노하우를 자유롭게 붙여 주세요.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="addInfoBtn" type="button">＋ 글쓰기</button>
+            </div>
+            <div id="infoBoard" class="masonry"><div class="skeleton"></div></div>
+          </div>
+        </section>
+
+        <!-- Mentor -->
+        <section class="tab-page" data-tab-page="mentor">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Mentor & Mentee</span>
+                <h2>학생 문제 풀이</h2>
+                <p class="lead">선배·친구가 만든 문제 풀이 보드로 이동합니다.</p>
+              </div>
+            </div>
+            <div class="mentor-hero">
+              <div class="icon-box">🧩</div>
+              <div class="grow">
+                <h3 style="font-size:19px">멘토&멘티 문제 풀이 보드</h3>
+                <p class="muted" style="font-size:13.5px;margin-top:6px">Padlet 보드에서 문제를 풀고, 풀이를 남기고, 서로 피드백을 주고받아요.</p>
+                <div class="row" style="margin-top:14px;gap:8px;flex-wrap:wrap">
+                  <a class="btn btn-primary" id="mentorOpenBtn" href="#" target="_blank" rel="noopener">보드 열기 ↗</a>
+                  <span class="badge" id="mentorUrlBadge"></span>
+                </div>
+              </div>
+            </div>
+            <div class="card card-flat">
+              <div class="card-title">이용 안내</div>
+              <ul class="muted" style="font-size:13.5px;line-height:1.8;margin:8px 0 0;padding-left:18px">
+                <li>문제를 올릴 때는 학년·단원을 제목에 적어 주세요.</li>
+                <li>풀이를 남길 때는 과정을 함께 적으면 친구에게 큰 도움이 됩니다.</li>
+                <li>보드 주소는 관리자 콘솔 → 설정에서 바꿀 수 있습니다.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <!-- Chat -->
+        <section class="tab-page" data-tab-page="chat">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">All-grade Chat</span>
+                <h2>전학년 채팅방</h2>
+                <p class="lead">실시간으로 대화하고, 관리자는 메시지를 바로 정리할 수 있어요.</p>
+              </div>
+              <span class="badge badge-green"><span class="dot dot-live" style="background:var(--ok)"></span> 실시간</span>
+            </div>
+            <div class="chat-shell">
+              <div class="chat-head">
+                <span class="dot dot-live"></span>
+                <strong style="font-size:14px">중계 온 전체 채팅</strong>
+                <span class="muted small" id="chatCount"></span>
+                <span class="spacer"></span>
+                <span class="badge" id="chatSendState">참여 중</span>
+              </div>
+              <div class="chat-log" id="chatLog" aria-live="polite"></div>
+              <form class="chat-form" id="chatForm">
+                <input class="input" id="chatInput" maxlength="500" placeholder="메시지를 입력하세요" autocomplete="off" />
+                <button class="btn btn-primary" type="submit" id="chatSendBtn">보내기</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- Suggestions -->
+        <section class="tab-page" data-tab-page="suggest">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Suggestion Box</span>
+                <h2>건의함</h2>
+                <p class="lead">학생회에게 건의합니다. 내 건의와 답변은 나만 볼 수 있어요.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="addSuggestBtn" type="button">＋ 건의하기</button>
+            </div>
+            <div id="suggestList" class="list"><div class="skeleton"></div></div>
+          </div>
+        </section>
+
+        <!-- Reels -->
+        <section class="tab-page" data-tab-page="reels">
+          <div class="stack">
+            <div class="section-head">
+              <div>
+                <span class="section-label">Reels</span>
+                <h2>릴스 공유</h2>
+                <p class="lead">허용된 도메인의 릴스 링크만 공유할 수 있어요.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="addReelBtn" type="button">＋ 릴스 공유</button>
+            </div>
+            <div id="reelList" class="grid auto"><div class="skeleton"></div></div>
+          </div>
+        </section>
+
+        <!-- Admin tab -->
+        <section class="tab-page" data-tab-page="admin">
+          <div class="stack">
+            <div class="card">
+              <span class="section-label">Admin</span>
+              <h2 style="margin-top:8px">관리자 콘솔</h2>
+              <p class="muted" style="margin-top:8px" id="adminTabDesc">권한이 확인되면 관리 콘솔로 이동합니다.</p>
+              <div id="adminTabBody" style="margin-top:16px"></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="wrap" style="padding-bottom:26px;color:var(--muted);font-size:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+    <span><strong style="color:var(--ink)">중계 온(ON)</strong> · 중계중학교 학생 포털</span>
+    <span class="spacer"></span>
+    <span id="footerMode"></span>
+  </footer>
+</div>
+
+<nav class="tabbar" id="tabBar" aria-label="탭 메뉴"></nav>
+<div id="lockRoot"></div>
+<div class="toast-host"></div>
+
+<!-- Firebase (compat) -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
+<script src="firebase-config.js"></script>
+<script src="js/util.js"></script>
+<script src="js/config.js"></script>
+<script src="js/demo-seed.js"></script>
+<script src="js/store.js"></script>
+<script src="js/core.js"></script>
+<script src="js/student.js"></script>
+</body>
+</html>

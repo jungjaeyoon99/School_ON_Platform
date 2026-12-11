@@ -1,0 +1,1403 @@
+/* ==========================================================================
+   중계 온(ON) — student.js
+   Student portal: auth, tabs, notices, timetable, schedule, info, chat,
+   suggestions, reels, messages, screen time, moderation.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  const U = SOP.util, C = SOP.core, cfg = SOP.config;
+  const $ = (sel, root) => U.$(sel, root);
+  const $$ = (sel, root) => U.$$(sel, root);
+
+  let store = null;
+  let currentTab = 'home';
+  let teardownFns = [];
+  let chatStarted = false;
+  let records = new Map();       // path → record (for moderation actions)
+  let ttCache = { 0: null, 1: null };
+  let signupWait = null;
+  let booted = false;
+  let screenTimer = null;
+
+  const S = () => C.state;
+
+  document.addEventListener('DOMContentLoaded', boot);
+
+  /* ══ boot ═════════════════════════════════════════════════════════════ */
+  function boot() {
+    if (booted) return;
+    booted = true;
+    SOP.theme.init();
+    SOP.theme.bind();
+
+    if (!cfg.isConfigured) {
+      const banner = $('#setupBanner');
+      if (banner) {
+        banner.hidden = false;
+        banner.querySelector('.grow').innerHTML =
+          '⚙️ Firebase가 아직 연결되지 않았습니다. <code>firebase-config.js</code>에 프로젝트 설정을 넣으면 실제 데이터로 동작하고, 지금은 <strong>미리보기 모드</strong>로 실행됩니다.';
+        const demoBtn = $('#setupDemoBtn');
+        if (demoBtn) demoBtn.hidden = true;
+      }
+    }
+
+    bindAuthUi();
+    bindGlobalUi();
+
+    try {
+      store = C.initStore();
+    } catch (err) {
+      showFatal(err.message || 'Firebase를 초기화하지 못했습니다.');
+      return;
+    }
+
+    const footer = $('#footerMode');
+    if (footer) footer.textContent = store.mode === 'demo' ? '미리보기 모드 (데모 데이터)' : 'Firebase 연결됨';
+
+    store.auth.onChange(handleAuth);
+
+    window.addEventListener('hashchange', () => {
+      const key = location.hash.replace('#', '');
+      if (key && key !== currentTab) switchTab(key, { fromHash: true });
+    });
+  }
+
+  function showFatal(message) {
+    const auth = $('#authScreen');
+    if (auth) {
+      auth.hidden = false;
+      auth.innerHTML = `<div class="auth-card glass"><div class="auth-hero"><span class="brand-mark">!</span>
+        <h1>연결 오류</h1><p>${U.esc(message)}</p></div>
+        <button class="btn btn-primary btn-block" onclick="location.reload()">다시 시도</button></div>`;
+    }
+  }
+
+  /* ══ auth ════════════════════════════════════════════════════════════ */
+  function bindAuthUi() {
+    $$('[data-auth-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const which = btn.dataset.authTab;
+        $$('[data-auth-tab]').forEach((b) => b.classList.toggle('active', b === btn));
+        $('#loginForm').hidden = which !== 'login';
+        $('#signupForm').hidden = which !== 'signup';
+        const err = $('#loginError'); if (err) err.textContent = '';
+        const err2 = $('#signupError'); if (err2) err2.textContent = '';
+      });
+    });
+
+    $('#loginForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const email = $('#loginEmail').value.trim();
+      const password = $('#loginPassword').value;
+      const errEl = $('#loginError');
+      const btn = $('#loginBtn');
+      errEl.textContent = '';
+      if (!email || !password) { errEl.textContent = '이메일과 비밀번호를 입력해 주세요.'; return; }
+      btn.disabled = true; btn.textContent = '로그인 중…';
+      try {
+        await store.auth.signIn(email, password);
+      } catch (err) {
+        errEl.textContent = SOP.friendlyError(err);
+      } finally {
+        btn.disabled = false; btn.textContent = '로그인';
+      }
+    });
+
+    $('#signupForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const name = $('#signupName').value.trim();
+      const sidRaw = $('#signupStudentId').value.trim();
+      const email = $('#signupEmail').value.trim();
+      const password = $('#signupPassword').value;
+      const errEl = $('#signupError');
+      const btn = $('#signupBtn');
+      errEl.textContent = '';
+      const info = U.parseStudentId(sidRaw);
+      if (!name) { errEl.textContent = '이름을 입력해 주세요.'; return; }
+      if (!info) { errEl.textContent = '학번은 학년·반·번호 5자리 숫자입니다. (예: 10224)'; return; }
+      if (password.length < 6) { errEl.textContent = '비밀번호는 6자 이상이어야 합니다.'; return; }
+
+      btn.disabled = true; btn.textContent = '가입 중…';
+      try {
+        const existing = await store.db.get('/studentIds/' + info.studentId);
+        if (existing) {
+          errEl.textContent = `학번 ${info.studentId}은(는) 이미 등록되어 있습니다. 관리자에게 문의해 주세요.`;
+          return;
+        }
+        const profile = {
+          name, studentId: info.studentId,
+          grade: info.grade, classNum: info.classNum, number: info.number,
+          email, createdAt: Date.now(), blocks: {}, blockedTabs: {}, timeoutUntil: 0,
+        };
+        signupWait = { profile };
+        const user = await store.auth.signUp(email, password);
+        signupWait.uid = user.uid;
+        try {
+          await store.db.set('/studentIds/' + info.studentId, user.uid);
+        } catch (err) {
+          await store.db.update('/users/' + user.uid, { studentIdError: 'duplicate-or-denied' });
+          throw new Error('학번 등록에 실패했습니다. 이미 사용 중인 학번인지 확인해 주세요.');
+        }
+        await store.db.set('/users/' + user.uid, profile);
+      } catch (err) {
+        errEl.textContent = SOP.friendlyError(err);
+        signupWait = null;
+      } finally {
+        btn.disabled = false; btn.textContent = '학번으로 가입하기';
+      }
+    });
+
+    $('#signupStudentId').addEventListener('input', (e) => {
+      const info = U.parseStudentId(e.target.value);
+      const hint = $('#sidHint');
+      if (!e.target.value) {
+        hint.className = 'sid-hint';
+        hint.innerHTML = '학년·반·번호 5자리 (예: <b>10224</b> = 1학년 2반 24번)';
+      } else if (info) {
+        hint.className = 'sid-hint';
+        hint.innerHTML = `✓ <b>${U.esc(info.fullLabel)}</b>`;
+      } else {
+        hint.className = 'sid-hint bad';
+        hint.textContent = '5자리 숫자로 입력해 주세요. (예: 10224)';
+      }
+    });
+
+    $('#resetPasswordBtn').addEventListener('click', () => {
+      const email = $('#loginEmail').value.trim();
+      U.modal({
+        title: '비밀번호 재설정',
+        body: `<p class="muted small" style="margin-bottom:12px">가입한 이메일로 재설정 링크를 보내 드립니다.</p>
+               <div class="field"><label>이메일</label><input class="input" id="resetEmail" type="email" value="${U.esc(email)}" placeholder="student@example.com" /></div>
+               <p class="form-error" id="resetErr"></p>`,
+        actions: [
+          { label: '취소', className: 'btn-ghost' },
+          {
+            label: '링크 보내기', className: 'btn-primary', close: false,
+            onClick: async (box, close) => {
+              const value = box.querySelector('#resetEmail').value.trim();
+              const errEl = box.querySelector('#resetErr');
+              if (!value) { errEl.textContent = '이메일을 입력해 주세요.'; return false; }
+              try {
+                await store.auth.resetPassword(value);
+                close();
+                U.toast('재설정 링크를 보냈습니다. 메일함을 확인해 주세요.', 'ok');
+              } catch (err) { errEl.textContent = SOP.friendlyError(err); return false; }
+            },
+          },
+        ],
+      });
+    });
+  }
+
+  function showAuth() {
+    $('#authScreen').hidden = false;
+    $('#appRoot').hidden = true;
+    const demoBox = $('#demoBox');
+    if (demoBox) demoBox.hidden = !(store && store.mode === 'demo');
+    if (store && store.mode === 'demo' && !demoBox.dataset.bound) {
+      demoBox.dataset.bound = '1';
+      $$('[data-demo-role]', demoBox).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          try { await store.auth.signInAs(btn.dataset.demoRole); }
+          catch (err) { U.toast(SOP.friendlyError(err)); }
+          btn.disabled = false;
+        });
+      });
+    }
+  }
+
+  async function handleAuth(user) {
+    if (signupWait) { try { await new Promise((r) => setTimeout(r, 50)); } catch (e) {} }
+    if (!user) {
+      teardown();
+      showAuth();
+      hideLock();
+      return;
+    }
+    try {
+      await C.loadSession(user);
+    } catch (err) {
+      showFatal(SOP.friendlyError(err));
+      return;
+    }
+    if (!S().profile) {
+      await C.ensureProfile(user, signupWait && signupWait.profile);
+    } else if (signupWait && signupWait.profile) {
+      // signup form's profile write may still be in flight — make sure it lands
+      await store.db.set('/users/' + user.uid, signupWait.profile).catch(() => {});
+      S().profile = signupWait.profile;
+    }
+    signupWait = null;
+
+    $('#authScreen').hidden = true;
+    renderChrome();
+
+    await C.fetchIp();
+    C.logAccess(location.pathname).catch(() => {});
+
+    const lock = await C.guard();
+    if (lock) { showGuardLock(lock); return; }
+    hideLock();
+
+    $('#appRoot').hidden = false;
+
+    const key = location.hash.replace('#', '');
+    switchTab(key && C.TABS.some((t) => t.key === key) ? key : 'home', { fromHash: true });
+
+    startScreenTime();
+    if (S().profile && !S().profile.studentId) openProfileSetup();
+    maybeAnnualReset();
+  }
+
+  function teardown() {
+    teardownFns.forEach((fn) => { try { fn(); } catch (e) {} });
+    teardownFns = [];
+    chatStarted = false;
+    if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
+    $('#appRoot').hidden = true;
+  }
+
+  /* ══ chrome ══════════════════════════════════════════════════════════ */
+  function renderChrome() {
+    const tabs = C.visibleTabs();
+    const nav = $('#headerNav');
+    const bar = $('#tabBar');
+    const items = tabs;
+    nav.innerHTML = items.map((t) =>
+      `<button class="nav-pill" type="button" data-tab="${t.key}">${t.icon} ${U.esc(t.label)}</button>`
+    ).join('');
+    bar.innerHTML = items.map((t) =>
+      `<button class="tabb" type="button" data-tab="${t.key}"><span class="ico">${t.icon}</span>${U.esc(t.label)}</button>`
+    ).join('');
+    $$('[data-tab]', nav).concat($$('[data-tab]', bar)).forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    const chip = $('#userChip');
+    const p = S().profile || {};
+    chip.hidden = false;
+    $('#userName').textContent = p.name || '학생';
+    const av = $('#userAvatar');
+    av.className = 'avatar role-' + S().role;
+    av.textContent = U.initials(p.name || '학생');
+    chip.onclick = openProfileMenu;
+
+    // home hero
+    const hour = new Date().getHours();
+    const greet = hour < 11 ? '좋은 아침이에요' : hour < 17 ? '좋은 오후예요' : '좋은 저녁이에요';
+    $('#homeGreet').textContent = `${greet}, ${p.name || '학생'}님`;
+    $('#homeTitle').textContent = '중계 온, 오늘의 학교';
+    $('#homeSub').textContent = C.isStaff()
+      ? `${U.roleLabel(S().role)} 권한으로 로그인했습니다. 공지와 운영 도구를 사용할 수 있어요.`
+      : '오늘의 공지와 우리 반 시간표, 다가오는 일정을 한 번에 확인하세요.';
+    const info = C.myStudentInfo();
+    $('#homeClass').textContent = info ? `🏫 ${info.classLabel}` : '🏫 학번 미등록';
+    $('#homeToday').textContent = `📅 ${U.fmtDate(Date.now())}`;
+    renderScreenTimeLabel();
+
+    const quick = $('#homeQuick');
+    quick.innerHTML = C.visibleTabs().filter((t) => t.key !== 'home').map((t) =>
+      `<button class="quick" type="button" data-goto="${t.key}">
+         <span class="ico">${t.icon}</span><span class="t">${U.esc(t.label)}</span>
+         <span class="s">${U.esc(t.desc)}</span></button>`
+    ).join('');
+    $$('[data-goto]', document).forEach((btn) => {
+      if (btn.dataset.gotoBound) return;
+      btn.dataset.gotoBound = '1';
+      btn.addEventListener('click', () => switchTab(btn.dataset.goto));
+    });
+
+    // admin tab content
+    const adminDesc = $('#adminTabDesc');
+    const adminBody = $('#adminTabBody');
+    if (adminDesc && adminBody) {
+      if (C.isStaff()) {
+        adminDesc.textContent = `${U.roleLabel(S().role)} 권한이 확인되었습니다. 관리 콘솔에서 공지·차단·설정을 관리할 수 있습니다.`;
+        adminBody.innerHTML = `<a class="btn btn-primary" href="admin/">관리자 콘솔 열기 →</a>`;
+      } else {
+        adminDesc.textContent = '관리자 탭은 관리자·부관리자·학생회만 사용할 수 있습니다.';
+        adminBody.innerHTML = `<span class="badge badge-danger">접근 권한 없음</span>`;
+      }
+    }
+
+    const na = $('#noticesAdminBtn');
+    if (na) {
+      na.hidden = !C.isStaff();
+      na.onclick = () => { location.href = 'admin/#notices'; };
+    }
+  }
+
+  function switchTab(key, opts) {
+    if (!S().user) return;
+    if (key === 'admin' && C.isStaff()) { location.href = 'admin/'; return; }
+    if (!C.tabEnabled(key)) key = firstEnabledTab();
+    currentTab = key;
+    $$('[data-tab-page]').forEach((s) => s.classList.toggle('active', s.dataset.tabPage === key));
+    $$('.nav-pill').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
+    $$('.tabb').forEach((b) => b.classList.toggle('active', b.dataset.tab === key));
+    if (!opts || !opts.fromHash) {
+      if (location.hash !== '#' + key) history.replaceState(null, '', '#' + key);
+    }
+    renderTab(key);
+    if (!opts || !opts.keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  function firstEnabledTab() {
+    const t = C.visibleTabs().find((x) => x.key !== 'admin');
+    return t ? t.key : 'home';
+  }
+
+  function renderTab(key) {
+    if (key === 'home') renderHome();
+    else if (key === 'notices') renderNotices();
+    else if (key === 'timetable') renderTimetable();
+    else if (key === 'schedule') renderSchedule();
+    else if (key === 'info') renderInfo();
+    else if (key === 'mentor') renderMentor();
+    else if (key === 'chat') renderChatTab();
+    else if (key === 'suggest') renderSuggest();
+    else if (key === 'reels') renderReels();
+  }
+
+  /* ══ guard / lock overlays ═══════════════════════════════════════════ */
+  function showGuardLock(info) {
+    $('#appRoot').hidden = true;
+    const until = info.until ? new Date(info.until) : null;
+    const titles = {
+      ban: '이용이 제한되었습니다',
+      ipBan: '이 네트워크에서 이용이 제한되었습니다',
+      timeout: '잠시 이용이 제한되었습니다',
+      class: '학급 이용이 제한되었습니다',
+      grade: '학년 이용이 제한되었습니다',
+    };
+    const body = {
+      ban: '관리자에 의해 계정 이용이 정지되었습니다.',
+      ipBan: '관리자에 의해 이 네트워크의 접속이 정지되었습니다.',
+      timeout: '관리자에 의해 일시적으로 이용이 제한되었습니다.',
+      class: '관리자가 우리 반의 이용을 잠시 제한했습니다.',
+      grade: '관리자가 우리 학년의 이용을 잠시 제한했습니다.',
+    };
+    $('#lockRoot').innerHTML = `
+      <div class="lock-screen" role="alertdialog" aria-modal="true">
+        <div class="lock-card">
+          <div class="big-ico">🔒</div>
+          <h2>${U.esc(titles[info.type] || '이용 제한')}</h2>
+          <p>${U.esc(body[info.type] || '')}</p>
+          ${info.reason ? `<p style="margin-top:8px"><span class="badge">사유</span> ${U.esc(info.reason)}</p>` : ''}
+          ${until ? `<p style="margin-top:8px">해제 예정: <strong>${U.esc(U.fmtDateTime(until.getTime()))}</strong></p>` : ''}
+          ${info.type === 'ban' || info.type === 'ipBan' ? '<p style="margin-top:8px" class="small">문의: 담임 선생님 또는 관리자</p>' : ''}
+          <div class="actions">
+            <button class="btn btn-ghost btn-block" type="button" id="lockRecheck">다시 확인</button>
+            <button class="btn btn-primary btn-block" type="button" id="lockLogout">로그아웃</button>
+          </div>
+        </div>
+      </div>`;
+    $('#lockRecheck').onclick = async () => {
+      const again = await C.guard();
+      if (!again) { hideLock(); $('#appRoot').hidden = false; renderTab(currentTab); }
+      else U.toast('아직 이용이 제한되어 있습니다.');
+    };
+    $('#lockLogout').onclick = () => store.auth.signOut();
+  }
+  function hideLock() { $('#lockRoot').innerHTML = ''; }
+
+  /* ══ screen time ═════════════════════════════════════════════════════ */
+  function startScreenTime() {
+    if (screenTimer) clearInterval(screenTimer);
+    C.screenTime.start((locked) => {
+      if (locked) showScreenTimeLock();
+      else hideScreenTimeLock();
+      renderScreenTimeLabel();
+    });
+    screenTimer = setInterval(() => {
+      renderScreenTimeLabel();
+      C.screenTime.flush();
+    }, 30000);
+  }
+  function renderScreenTimeLabel() {
+    const el = $('#homeScreenTime');
+    if (!el) return;
+    const s = S().screen;
+    const lim = Number(s.limitMin || 0);
+    el.textContent = lim
+      ? `⏱️ 오늘 ${U.fmtDuration(s.seconds)} / ${lim}분`
+      : `⏱️ 오늘 ${U.fmtDuration(s.seconds)}`;
+  }
+  function showScreenTimeLock() {
+    if ($('#screenLock')) return;
+    const s = S().screen;
+    const st = C.settings().screenTime || {};
+    const lim = Number(s.limitMin || 0);
+    const step = Number(st.extensionStepMin || 10);
+    const canExtend = st.allowExtension !== false && S().role !== 'admin';
+    const card = document.createElement('div');
+    card.id = 'screenLock';
+    card.className = 'lock-screen';
+    card.innerHTML = `
+      <div class="lock-card">
+        <div class="big-ico">⏳</div>
+        <h2>오늘의 이용 시간을 다 썼어요</h2>
+        <p>${U.esc(s.label || '이용 한도')} ${lim}분을 모두 사용했습니다. (사용 ${U.fmtDuration(s.seconds)})</p>
+        <p class="small" style="margin-top:6px">필요하면 스스로 시간을 추가할 수 있어요.</p>
+        <div class="actions">
+          ${canExtend ? `<button class="btn btn-primary btn-block" type="button" id="extendBtn">자발적 시간 추가 (+${step}분)</button>` : ''}
+          <button class="btn btn-ghost btn-block" type="button" id="screenLogout">로그아웃</button>
+        </div>
+      </div>`;
+    $('#lockRoot').appendChild(card);
+    const extend = card.querySelector('#extendBtn');
+    if (extend) extend.onclick = async () => {
+      const ok = await C.screenTime.addMinutes(step);
+      if (ok) { hideScreenTimeLock(); renderScreenTimeLabel(); }
+    };
+    card.querySelector('#screenLogout').onclick = () => store.auth.signOut();
+  }
+  function hideScreenTimeLock() {
+    const el = $('#screenLock');
+    if (el) el.remove();
+  }
+
+  /* ══ home ════════════════════════════════════════════════════════════ */
+  async function renderHome() {
+    await Promise.all([renderHomeNotice(), renderHomeMessages(), renderHomeTimetable(), renderHomeSchedules()]);
+  }
+
+  async function renderHomeNotice() {
+    const host = $('#homeNotice');
+    try {
+      const all = (await store.db.get('/notices')) || {};
+      const list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+        .filter((n) => !n.deleted)
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!list.length) { host.innerHTML = emptyBox('📢', '아직 공지가 없습니다.'); return; }
+      const n = list[0];
+      host.innerHTML = noticeHtml(n, `/notices/${n.key}`, { compact: true });
+      bindModeration(host);
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '공지를 불러오지 못했습니다.');
+    }
+  }
+
+  async function renderHomeMessages() {
+    const host = $('#homeMessages');
+    try {
+      const list = await C.myMessages();
+      const unread = list.filter((m) => !(m.readBy && m.readBy[S().user.uid]));
+      const badge = $('#dmUnreadBadge');
+      if (badge) { badge.hidden = unread.length === 0; badge.textContent = unread.length; }
+      $('#dmRefresh').onclick = renderHomeMessages;
+      if (!list.length) { host.innerHTML = emptyBox('📭', '받은 쪽지가 없습니다.'); return; }
+      host.innerHTML = list.slice(0, 3).map((m) => `
+        <button class="dm ${m.readBy && m.readBy[S().user.uid] ? '' : 'unread'}" type="button" data-dm="${U.esc(m.key)}" style="text-align:left;width:100%;cursor:pointer">
+          <div class="row-between"><strong style="font-size:13.8px">${U.esc(m.title || '쪽지')}</strong>${!m.readBy || !m.readBy[S().user.uid] ? '<span class="dot"></span>' : ''}</div>
+          <div class="muted small">${U.esc(m.fromName || '관리자')} · ${U.esc(U.rel(m.createdAt))}</div>
+          <div class="dm-body">${U.esc(String(m.body || '').slice(0, 70))}${String(m.body || '').length > 70 ? '…' : ''}</div>
+        </button>`).join('');
+      $$('[data-dm]', host).forEach((b) => {
+        b.addEventListener('click', () => openMessage(b.dataset.dm, list));
+      });
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '쪽지를 불러오지 못했습니다.');
+    }
+  }
+
+  function openMessage(key, list) {
+    const m = (list || []).find((x) => x.key === key);
+    if (!m) return;
+    C.markMessageRead(key).then(() => renderHomeMessages()).catch(() => {});
+    U.modal({
+      title: m.title || '쪽지',
+      body: `<div class="muted small" style="margin-bottom:10px">보낸 사람 <strong>${U.esc(m.fromName || '관리자')}</strong> · ${U.esc(U.fmtDateTime(m.createdAt))}</div>
+             <div style="white-space:pre-wrap;font-size:14.2px;line-height:1.7">${U.esc(m.body || '')}</div>`,
+      actions: [{ label: '닫기', className: 'btn-ghost' }],
+    });
+  }
+
+  async function renderHomeTimetable() {
+    const host = $('#homeTimetable');
+    const info = C.myStudentInfo();
+    if (!info) { host.innerHTML = emptyBox('🗓️', '학번을 등록하면 오늘 시간표가 보입니다.'); return; }
+    host.innerHTML = '<div class="skeleton" style="height:120px"></div>';
+    try {
+      const data = await getTimetable(0, info);
+      const dayIdx = new Date().getDay();
+      const names = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'];
+      const dayName = names[dayIdx];
+      const day = (data.schedule || []).find((d) => d.day === dayName);
+      $('#homeTtTitle').textContent = `${U.fmtDate(Date.now())} 수업`;
+      if (!day) {
+        host.innerHTML = `<div class="empty"><span class="big">🌤️</span>${dayName}은 수업이 없습니다. 푹 쉬세요!</div>`;
+        return;
+      }
+      const periods = (day.periods || []).filter((p) => p.lesson);
+      if (!periods.length) {
+        host.innerHTML = `<div class="empty"><span class="big">🌤️</span>오늘은 등록된 수업이 없습니다.</div>`;
+        return;
+      }
+      const nowPeriod = currentPeriodIndex();
+      host.innerHTML = `<div class="pill-row" style="gap:8px">${periods.map((p) => `
+        <span class="badge ${p.period === nowPeriod ? 'badge-accent' : ''}" style="padding:7px 12px;font-size:12.5px">
+          <strong>${p.period}교시</strong> ${U.esc(p.lesson)}
+          ${p.period === nowPeriod ? ' · 진행 중' : ''}
+        </span>`).join('')}</div>`;
+    } catch (err) {
+      host.innerHTML = timetableFallback(err);
+    }
+  }
+
+  function currentPeriodIndex() {
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    // rough middle-school periods
+    const starts = [9 * 60, 9 * 60 + 55, 11 * 60, 11 * 60 + 55, 13 * 60 + 30, 14 * 60 + 25, 15 * 60 + 20];
+    let idx = 0;
+    starts.forEach((s, i) => { if (mins >= s) idx = i + 1; });
+    return idx;
+  }
+
+  async function renderHomeSchedules() {
+    const host = $('#homeSchedule');
+    const info = C.myStudentInfo();
+    if (!info) { host.innerHTML = emptyBox('📌', '학번을 등록하면 우리 반 일정이 보입니다.'); return; }
+    try {
+      const all = (await store.db.get('/schedules/' + info.classKey)) || {};
+      const from = U.todayKey();
+      const limit = new Date(); limit.setDate(limit.getDate() + 3);
+      const limitKey = U.dateKey(limit);
+      const list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+        .filter((s) => !s.deleted && s.date && s.date >= from && s.date <= limitKey)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+      if (!list.length) { host.innerHTML = emptyBox('📌', '3일 안에 예정된 학급 일정이 없습니다.'); return; }
+      host.innerHTML = list.slice(0, 5).map((s) => `
+        <div class="list-item">
+          <div class="sched-when"><div class="m">${U.esc(s.date.slice(5, 7))}월</div><div class="d">${U.esc(s.date.slice(8, 10))}</div></div>
+          <div class="grow"><div class="title">${U.esc(s.title)}</div>
+            <div class="meta">${s.time ? `<span>🕒 ${U.esc(s.time)}</span>` : ''}${s.place ? `<span>📍 ${U.esc(s.place)}</span>` : ''}</div></div>
+        </div>`).join('');
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '일정을 불러오지 못했습니다.');
+    }
+  }
+
+  /* ══ notices ═════════════════════════════════════════════════════════ */
+  async function renderNotices() {
+    const host = $('#noticeList');
+    host.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    try {
+      const all = (await store.db.get('/notices')) || {};
+      let list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!C.isAdmin()) list = list.filter((n) => !n.deleted);
+      if (!list.length) { host.innerHTML = emptyBox('📢', '아직 공지가 없습니다.'); return; }
+      host.innerHTML = list.map((n) => noticeHtml(n, `/notices/${n.key}`)).join('');
+      bindModeration(host);
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '공지를 불러오지 못했습니다. 보안 규칙을 확인해 주세요.');
+    }
+  }
+
+  function noticeHtml(n, path, opts) {
+    records.set(path, n);
+    const o = opts || {};
+    const canDel = C.canModerateAuthor(n.authorRole || 'user');
+    return `<article class="notice-card ${n.deleted ? 'is-deleted' : ''}">
+      <div class="head">
+        ${n.pinned ? '<span class="badge badge-accent">📌 고정</span>' : ''}
+        ${n.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
+        ${C.roleBadge(n.authorRole)}
+        <span class="muted small">${U.esc(n.authorName || '')} · ${U.esc(U.rel(n.createdAt))}</span>
+        ${canDel || C.isAdmin() ? `<span class="spacer"></span>
+          ${n.deleted && C.isAdmin() ? `<button class="btn btn-sm btn-ghost" type="button" data-restore="${U.esc(path)}">복구</button>` : ''}
+          ${!n.deleted && canDel ? `<button class="btn btn-sm btn-danger" type="button" data-del="${U.esc(path)}">삭제</button>` : ''}` : ''}
+      </div>
+      <h3 style="font-size:${o.compact ? '16px' : '18px'}">${U.esc(n.title || '')}</h3>
+      <div class="body">${U.esc(o.compact ? String(n.body || '').slice(0, 160) + (String(n.body || '').length > 160 ? '…' : '') : n.body || '')}</div>
+      ${o.compact ? `<button class="btn btn-sm btn-ghost" type="button" data-goto="notices">전체 보기 →</button>` : ''}
+    </article>`;
+  }
+
+  /* ══ moderation bindings (shared) ════════════════════════════════════ */
+  function bindModeration(root) {
+    $$('[data-del]', root).forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', async () => {
+        const path = btn.dataset.del;
+        const rec = records.get(path) || {};
+        const ok = await U.confirmDialog({
+          title: '삭제할까요?',
+          message: '삭제한 글은 관리자 콘솔에서 복구할 수 있습니다.',
+          confirmText: '삭제', danger: true,
+        });
+        if (!ok) return;
+        try { await C.mod.softDelete(path, rec); U.toast('삭제했습니다. (복구 가능)', 'ok'); refreshCurrent(); }
+        catch (err) { U.toast(SOP.friendlyError(err)); }
+      });
+    });
+    $$('[data-restore]', root).forEach((btn) => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', async () => {
+        const path = btn.dataset.restore;
+        try { await C.mod.restore(path, records.get(path) || {}); U.toast('복구했습니다.', 'ok'); refreshCurrent(); }
+        catch (err) { U.toast(SOP.friendlyError(err)); }
+      });
+    });
+  }
+
+  function refreshCurrent() {
+    renderTab(currentTab);
+    if (currentTab === 'home') renderHome();
+  }
+
+  /* ══ timetable ═══════════════════════════════════════════════════════ */
+  async function getTimetable(week, info) {
+    info = info || C.myStudentInfo();
+    if (!info) throw new Error('no-student-id');
+    const settings = C.settings();
+    const blocked = (settings.timetable && settings.timetable.blockedClasses) || {};
+    if (blocked[info.classKey]) throw new Error('class-blocked');
+    const allowed = (settings.timetable && settings.timetable.allowedSchools) || {};
+    const school = settings.schoolName || cfg.defaultSchool;
+    if (allowed && Object.keys(allowed).length && !allowed[school]) throw new Error('school-blocked');
+
+    if (ttCache[week]) return ttCache[week];
+    let saved = null;
+    try {
+      const raw = sessionStorage.getItem(`sop.tt.${week}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Date.now() - parsed.at < 10 * 60 * 1000) saved = parsed.data;
+      }
+    } catch (e) {}
+    if (saved) { ttCache[week] = saved; return saved; }
+
+    if (!cfg.timetableApiUrl) throw new Error('no-api');
+    const url = `${cfg.timetableApiUrl}/api/timetable?school_name=${encodeURIComponent(school)}&grade=${info.grade}&class_num=${info.classNum}&week=${week}`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+      let detail = '';
+      try { const j = await res.json(); detail = j.detail || ''; } catch (e) {}
+      throw new Error(detail || `api-${res.status}`);
+    }
+    const data = await res.json();
+    ttCache[week] = data;
+    try { sessionStorage.setItem(`sop.tt.${week}`, JSON.stringify({ at: Date.now(), data })); } catch (e) {}
+    return data;
+  }
+
+  function timetableFallback(err) {
+    const msg = String((err && err.message) || '');
+    if (msg === 'no-api') {
+      return `<div class="empty"><span class="big">🔌</span><strong>시간표 API가 아직 연결되지 않았습니다.</strong>
+        <p style="margin-top:8px">관리자가 <code>server/</code>의 FastAPI 서버를 Render 등에 배포하고<br/><code>firebase-config.js</code>의 <code>SOP_ENDPOINTS.timetableApiUrl</code>을 설정하면 표시됩니다.</p></div>`;
+    }
+    if (msg === 'no-student-id') return emptyBox('🪪', '학번을 먼저 등록해 주세요.');
+    if (msg === 'class-blocked') return emptyBox('🚫', '이 반의 시간표 조회가 관리자에 의해 제한되었습니다.');
+    if (msg === 'school-blocked') return emptyBox('🏫', '이 학교는 시간표 조회 허용 목록에 없습니다. 관리자에게 문의해 주세요.');
+    return `<div class="empty"><span class="big">⚠️</span><strong>시간표를 불러오지 못했습니다.</strong>
+      <p style="margin-top:8px">${U.esc(msg || '잠시 후 다시 시도해 주세요.')}</p>
+      <button class="btn btn-sm btn-ghost" style="margin-top:12px" type="button" onclick="location.reload()">다시 시도</button></div>`;
+  }
+
+  async function renderTimetable() {
+    const host = $('#timetableRoot');
+    const info = C.myStudentInfo();
+    const settings = C.settings();
+    $('#ttLead').textContent = `${settings.schoolName || cfg.defaultSchool} · ${info ? info.classLabel : '학번 미등록'}`;
+    if (!info) { host.innerHTML = emptyBox('🪪', '학번을 등록하면 우리 반 시간표가 보입니다.'); return; }
+    const week = Number($('#weekToggle .active').dataset.week || 0);
+    host.innerHTML = '<div class="skeleton" style="height:260px"></div>';
+    try {
+      const data = await getTimetable(week, info);
+      const days = data.schedule || [];
+      const maxPeriod = Math.max(7, ...days.map((d) => (d.periods || []).length));
+      const todayIdx = new Date().getDay();
+      const todayName = ['일요일', '월요일', '화요일', '수요일', '목요일', '금요일', '토요일'][todayIdx];
+      const nowPeriod = currentPeriodIndex();
+      let head = '<tr><th>교시</th>' + days.map((d) => `<th>${U.esc(d.day.replace('요일', ''))}</th>`).join('') + '</tr>';
+      let body = '';
+      for (let p = 1; p <= maxPeriod; p++) {
+        body += `<tr><td>${p}교시</td>` + days.map((d) => {
+          const cell = (d.periods || []).find((x) => x.period === p);
+          const isToday = d.day === todayName;
+          const cls = [cell && cell.lesson ? 'lesson' : 'empty-cell', isToday ? 'today' : '', isToday && p === nowPeriod ? 'now' : ''].filter(Boolean).join(' ');
+          return `<td class="${cls}">${U.esc(cell && cell.lesson ? cell.lesson : '–')}</td>`;
+        }).join('') + '</tr>';
+      }
+      host.innerHTML = `<div class="tt-wrap"><table class="tt"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+        <div class="tt-note">ℹ️ 컴시간 알리미 기준 · 이번 주는 변경될 수 있습니다. ${week === 0 && new Date().getDay() >= 1 && new Date().getDay() <= 5 ? '오늘 열은 강조 표시됩니다.' : ''}</div>`;
+    } catch (err) {
+      host.innerHTML = timetableFallback(err);
+    }
+  }
+
+  /* ══ schedule ════════════════════════════════════════════════════════ */
+  async function renderSchedule() {
+    const host = $('#scheduleList');
+    const info = C.myStudentInfo();
+    const badge = $('#scheduleClassBadge');
+    if (badge) badge.textContent = info ? info.classKey : '학번 미등록';
+    const addBtn = $('#addScheduleBtn');
+    addBtn.hidden = !info || !C.tabEnabled('schedule') || !C.featureEnabled('schedule', 'write');
+    addBtn.onclick = () => openScheduleForm();
+    if (!info) { host.innerHTML = emptyBox('🪪', '학번을 등록하면 우리 반 일정이 보입니다.'); return; }
+    host.innerHTML = '<div class="skeleton"></div>';
+    try {
+      const all = (await store.db.get('/schedules/' + info.classKey)) || {};
+      let list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+      if (!C.isAdmin()) list = list.filter((s) => !s.deleted);
+      if (!list.length) { host.innerHTML = emptyBox('📌', '아직 우리 반 일정이 없습니다. 첫 일정을 추가해 보세요!'); return; }
+      const groups = {};
+      list.forEach((s) => { const k = s.date || '날짜 미정'; (groups[k] = groups[k] || []).push(s); });
+      const today = U.todayKey();
+      host.innerHTML = Object.keys(groups).sort().map((date) => {
+        const d = U.parseDateKey(date);
+        const isPast = date < today;
+        return `<div class="day-group">
+          <div class="day-label"><span class="dot" style="background:${isPast ? 'var(--muted)' : 'var(--accent)'}"></span>
+            ${d ? `${d.getMonth() + 1}월 ${d.getDate()}일` : '날짜 미정'} <span class="date">${d ? U.WEEKDAYS[d.getDay()] + '요일' : ''}${isPast ? ' · 지남' : ''}</span></div>
+          ${groups[date].map((s) => scheduleItemHtml(s, info, isPast)).join('')}
+        </div>`;
+      }).join('');
+      bindModeration(host);
+      $$('[data-sched-del]', host).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const s = list.find((x) => x.key === btn.dataset.schedDel);
+          if (!s) return;
+          if (!(C.canModerateAuthor(s.authorRole || 'user') || s.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          const ok = await U.confirmDialog({ title: '일정을 삭제할까요?', message: s.title, confirmText: '삭제', danger: true });
+          if (!ok) return;
+          try { await C.mod.softDelete('/schedules/' + info.classKey + '/' + s.key, s); U.toast('삭제했습니다.', 'ok'); renderSchedule(); }
+          catch (err) { U.toast(SOP.friendlyError(err)); }
+        });
+      });
+    } catch (err) {
+      host.innerHTML = emptyBox('⚠️', '일정을 불러오지 못했습니다.');
+    }
+  }
+
+  function scheduleItemHtml(s, info, isPast) {
+    records.set(`/schedules/${info.classKey}/${s.key}`, s);
+    const canDel = C.canModerateAuthor(s.authorRole || 'user') || s.authorUid === S().user.uid;
+    return `<div class="sched-item ${isPast ? 'past' : ''} ${s.deleted ? 'is-deleted' : ''}">
+      <div class="sched-when">
+        <div class="m">${s.date ? U.esc(s.date.slice(5, 7)) + '월' : '—'}</div>
+        <div class="d">${s.date ? U.esc(s.date.slice(8, 10)) : '?'}</div>
+      </div>
+      <div class="grow">
+        <div class="row" style="gap:7px;flex-wrap:wrap">
+          <strong style="font-size:14.5px">${U.esc(s.title || '')}</strong>
+          ${s.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
+          ${C.roleBadge(s.authorRole)}
+        </div>
+        <div class="meta" style="font-size:12px;color:var(--muted);display:flex;gap:9px;flex-wrap:wrap;margin-top:4px">
+          ${s.time ? `<span>🕒 ${U.esc(s.time)}</span>` : ''}${s.place ? `<span>📍 ${U.esc(s.place)}</span>` : ''}
+          <span>${U.esc(s.authorName || '')}</span>
+        </div>
+        ${s.body ? `<div class="body" style="font-size:13.2px;margin-top:6px;white-space:pre-wrap">${U.esc(s.body)}</div>` : ''}
+      </div>
+      ${canDel ? `<div class="item-actions"><button class="btn btn-sm btn-danger" type="button" data-sched-del="${U.esc(s.key)}">삭제</button></div>` : ''}
+    </div>`;
+  }
+
+  function openScheduleForm() {
+    const info = C.myStudentInfo();
+    if (!info) { U.toast('학번을 먼저 등록해 주세요.'); return; }
+    U.modal({
+      title: '일정 추가',
+      body: `<div class="form-grid">
+        <div class="field"><label>제목 *</label><input class="input" id="scTitle" maxlength="60" placeholder="예: 수학 스터디" /></div>
+        <div class="form-grid two">
+          <div class="field"><label>날짜 *</label><input class="input" id="scDate" type="date" value="${U.todayKey()}" /></div>
+          <div class="field"><label>시간</label><input class="input" id="scTime" maxlength="20" placeholder="예: 방과 후 16:00" /></div>
+        </div>
+        <div class="field"><label>장소</label><input class="input" id="scPlace" maxlength="40" placeholder="예: 2층 도서관" /></div>
+        <div class="field"><label>내용</label><textarea class="textarea" id="scBody" maxlength="600" placeholder="준비물이나 안내 사항"></textarea></div>
+        <p class="form-error" id="scErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '추가', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const title = box.querySelector('#scTitle').value.trim();
+            const date = box.querySelector('#scDate').value;
+            const err = box.querySelector('#scErr');
+            if (!title) { err.textContent = '제목을 입력해 주세요.'; return false; }
+            if (!date) { err.textContent = '날짜를 선택해 주세요.'; return false; }
+            try {
+              await store.db.push('/schedules/' + info.classKey, {
+                title, date,
+                time: box.querySelector('#scTime').value.trim(),
+                place: box.querySelector('#scPlace').value.trim(),
+                body: box.querySelector('#scBody').value.trim(),
+                authorUid: S().user.uid, authorName: S().profile.name || '학생', authorRole: S().role,
+                createdAt: Date.now(), deleted: false,
+              });
+              close();
+              U.toast('일정을 추가했습니다.', 'ok');
+              renderSchedule();
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ info sharing ════════════════════════════════════════════════════ */
+  const NOTE_COLORS = [
+    { key: 'lavender', label: '라벤더' }, { key: 'sage', label: '세이지' },
+    { key: 'sand', label: '샌드' }, { key: 'ink', label: '딥그린' }, { key: 'plain', label: '기본' },
+  ];
+
+  async function renderInfo() {
+    const host = $('#infoBoard');
+    const addBtn = $('#addInfoBtn');
+    addBtn.hidden = !C.featureEnabled('info', 'write');
+    addBtn.onclick = () => openInfoForm();
+    host.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+    try {
+      const all = (await store.db.get('/infoPosts')) || {};
+      let list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!C.isAdmin()) list = list.filter((p) => !p.deleted);
+      if (!list.length) { host.innerHTML = emptyBox('💡', '아직 공유된 정보가 없습니다. 첫 글을 남겨 보세요!'); return; }
+      host.innerHTML = list.map((p) => {
+        records.set('/infoPosts/' + p.key, p);
+        const canDel = C.canModerateAuthor(p.authorRole || 'user') || p.authorUid === S().user.uid;
+        const color = p.color && p.color !== 'plain' ? 'c-' + p.color : '';
+        return `<article class="note ${color} ${p.deleted ? 'is-deleted' : ''}">
+          <div class="row-between" style="gap:8px;align-items:flex-start">
+            <div class="title">${U.esc(p.title || '')}</div>
+            ${canDel ? `<button class="btn btn-sm btn-ghost" type="button" data-note-del="${U.esc(p.key)}" title="삭제" style="padding:2px 8px">✕</button>` : ''}
+          </div>
+          <div class="body">${U.esc(p.body || '')}</div>
+          <div class="meta">${C.roleBadge(p.authorRole)}<span>${U.esc(p.authorName || '')}</span><span>· ${U.esc(U.rel(p.createdAt))}</span>${p.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}</div>
+        </article>`;
+      }).join('');
+      $$('[data-note-del]', host).forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const p = list.find((x) => x.key === btn.dataset.noteDel);
+          if (!p) return;
+          if (!(C.canModerateAuthor(p.authorRole || 'user') || p.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          const ok = await U.confirmDialog({ title: '글을 삭제할까요?', message: p.title || '', confirmText: '삭제', danger: true });
+          if (!ok) return;
+          try { await C.mod.softDelete('/infoPosts/' + p.key, p); U.toast('삭제했습니다.', 'ok'); renderInfo(); }
+          catch (err) { U.toast(SOP.friendlyError(err)); }
+        });
+      });
+      bindModeration(host);
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '정보를 불러오지 못했습니다.');
+    }
+  }
+
+  function openInfoForm() {
+    U.modal({
+      title: '정보 공유하기',
+      body: `<div class="form-grid">
+        <div class="field"><label>제목 *</label><input class="input" id="ipTitle" maxlength="60" placeholder="예: 영어 수행평가 팁" /></div>
+        <div class="field"><label>내용 *</label><textarea class="textarea" id="ipBody" maxlength="1500" placeholder="친구들에게 도움이 될 내용을 적어 주세요."></textarea></div>
+        <div class="field"><label>색상</label>
+          <div class="pill-row" id="ipColors">${NOTE_COLORS.map((c, i) => `<button type="button" class="badge ${i === 0 ? 'badge-accent' : ''}" data-color="${c.key}" style="cursor:pointer">${c.label}</button>`).join('')}</div>
+        </div>
+        <p class="form-error" id="ipErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '올리기', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const title = box.querySelector('#ipTitle').value.trim();
+            const body = box.querySelector('#ipBody').value.trim();
+            const color = (box.querySelector('#ipColors .badge-accent') || {}).dataset ? box.querySelector('#ipColors .badge-accent').dataset.color : 'lavender';
+            const err = box.querySelector('#ipErr');
+            if (!title) { err.textContent = '제목을 입력해 주세요.'; return false; }
+            if (!body) { err.textContent = '내용을 입력해 주세요.'; return false; }
+            try {
+              await store.db.push('/infoPosts', {
+                title, body, color,
+                authorUid: S().user.uid, authorName: S().profile.name || '학생', authorRole: S().role,
+                createdAt: Date.now(), deleted: false,
+              });
+              close(); U.toast('공유했습니다.', 'ok'); renderInfo();
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+      onMount: (box) => {
+        box.querySelectorAll('#ipColors [data-color]').forEach((b) => {
+          b.addEventListener('click', () => {
+            box.querySelectorAll('#ipColors .badge').forEach((x) => x.classList.remove('badge-accent'));
+            b.classList.add('badge-accent');
+          });
+        });
+      },
+    });
+  }
+
+  /* ══ mentor ══════════════════════════════════════════════════════════ */
+  function renderMentor() {
+    const url = C.settings().padletUrl || cfg.padletUrl;
+    const link = $('#mentorOpenBtn');
+    link.href = url;
+    $('#mentorUrlBadge').textContent = U.domainOf(url) || url;
+  }
+
+  /* ══ chat ════════════════════════════════════════════════════════════ */
+  function renderChatTab() {
+    const canSend = C.featureEnabled('chat', 'send');
+    const input = $('#chatInput');
+    const btn = $('#chatSendBtn');
+    input.disabled = !canSend;
+    btn.disabled = !canSend;
+    $('#chatSendState').textContent = canSend ? '참여 중' : '쓰기 제한됨';
+    $('#chatSendState').className = 'badge ' + (canSend ? '' : 'badge-danger');
+    if (!chatStarted) { chatStarted = true; startChat(); }
+    else scrollChatBottom();
+  }
+
+  function startChat() {
+    const log = $('#chatLog');
+    log.innerHTML = '<div class="system-msg">채팅을 불러오는 중…</div>';
+    const unsub = store.db.watchQuery('/chat', { orderByChild: 'createdAt', limitToLast: 200 }, (list) => {
+      renderChatMessages(list || []);
+    });
+    teardownFns.push(unsub);
+
+    $('#chatForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const input = $('#chatInput');
+      const text = input.value.trim();
+      if (!text) return;
+      if (!C.featureEnabled('chat', 'send')) { U.toast('채팅 쓰기가 제한되어 있습니다.'); return; }
+      input.value = '';
+      try {
+        await store.db.push('/chat', {
+          text, uid: S().user.uid, name: S().profile.name || '학생',
+          role: S().role, studentId: (S().profile && S().profile.studentId) || '',
+          createdAt: Date.now(), deleted: false,
+        });
+        scrollChatBottom();
+      } catch (err) { U.toast(SOP.friendlyError(err)); input.value = text; }
+    };
+  }
+
+  function renderChatMessages(list) {
+    const log = $('#chatLog');
+    const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+    const msgs = list.filter((m) => m && m.createdAt);
+    $('#chatCount').textContent = msgs.length ? `${msgs.length}개 메시지` : '';
+    if (!msgs.length) {
+      log.innerHTML = '<div class="system-msg">아직 대화가 없습니다. 첫 메시지를 남겨 보세요.</div>';
+      return;
+    }
+    log.innerHTML = msgs.map((m) => chatMessageHtml(m)).join('');
+    bindChatModeration(msgs);
+    if (nearBottom || !log.dataset.scrolled) {
+      log.dataset.scrolled = '1';
+      scrollChatBottom();
+    }
+  }
+
+  function chatMessageHtml(m) {
+    const mine = m.uid === S().user.uid;
+    const canDel = C.canModerateAuthor(m.role || 'user');
+    const canTimeout = C.canActOn(m.role || 'user', 'timeout') && m.uid !== S().user.uid;
+    const canBan = C.canActOn(m.role || 'user', 'ban') && m.uid !== S().user.uid;
+    if (m.deleted) {
+      return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">관리자에 의해 삭제된 메시지입니다</div><div class="time">${U.esc(U.fmtTime(m.createdAt))}</div></div></div>`;
+    }
+    return `<div class="msg ${mine ? 'mine' : ''}" data-msg="${U.esc(m.key)}">
+      ${mine ? '' : C.avatarHtml(m.name, m.role)}
+      <div class="bubble-wrap">
+        ${mine ? '' : `<div class="who">${U.esc(m.name || '학생')} ${C.roleBadge(m.role)}</div>`}
+        <div class="bubble">${U.esc(m.text || '')}</div>
+        <div class="time">${U.esc(U.fmtTime(m.createdAt))}</div>
+        ${(canDel || canTimeout || canBan) ? `<div class="mod">
+          ${canDel ? `<button class="btn btn-sm btn-danger" type="button" data-msg-del="${U.esc(m.key)}">삭제</button>` : ''}
+          ${canTimeout ? `<button class="btn btn-sm btn-ghost" type="button" data-msg-timeout="${U.esc(m.key)}">시간 제한</button>` : ''}
+          ${canBan ? `<button class="btn btn-sm btn-ghost" type="button" data-msg-ban="${U.esc(m.key)}">차단</button>` : ''}
+        </div>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function bindChatModeration(msgs) {
+    const find = (key) => msgs.find((m) => m.key === key);
+    $$('[data-msg-del]').forEach((btn) => {
+      btn.onclick = async () => {
+        const m = find(btn.dataset.msgDel);
+        if (!m) return;
+        const ok = await U.confirmDialog({ title: '메시지를 삭제할까요?', message: String(m.text || '').slice(0, 80), confirmText: '삭제', danger: true });
+        if (!ok) return;
+        try { await C.mod.softDelete('/chat/' + m.key, m); U.toast('메시지를 삭제했습니다.', 'ok'); }
+        catch (err) { U.toast(SOP.friendlyError(err)); }
+      };
+    });
+    $$('[data-msg-timeout]').forEach((btn) => {
+      btn.onclick = () => {
+        const m = find(btn.dataset.msgTimeout);
+        if (m) openTimeoutDialog(m.uid, m.name, m.role);
+      };
+    });
+    $$('[data-msg-ban]').forEach((btn) => {
+      btn.onclick = () => {
+        const m = find(btn.dataset.msgBan);
+        if (m) openBanDialog(m.uid, m.name, m.role);
+      };
+    });
+  }
+
+  function openTimeoutDialog(uid, name, role) {
+    U.modal({
+      title: `시간 제한 · ${name || uid.slice(0, 6)}`,
+      body: `<p class="muted small" style="margin-bottom:12px">해당 학생은 지정한 시간 동안 로그인할 수 없습니다. (학생회: 시간 제한만 가능)</p>
+        <div class="form-grid">
+          <div class="field"><label>제한 시간</label>
+            <select class="select" id="toMinutes"><option value="10">10분</option><option value="30" selected>30분</option><option value="60">1시간</option><option value="360">6시간</option><option value="1440">24시간</option></select></div>
+          <div class="field"><label>사유 (선택)</label><input class="input" id="toReason" maxlength="60" placeholder="예: 채팅 도배" /></div>
+          <p class="form-error" id="toErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '제한하기', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            try {
+              await C.mod.timeout(uid, Number(box.querySelector('#toMinutes').value), box.querySelector('#toReason').value.trim(), role);
+              close(); U.toast('시간 제한을 적용했습니다.', 'ok');
+            } catch (e) { box.querySelector('#toErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  function openBanDialog(uid, name, role) {
+    U.modal({
+      title: `차단 · ${name || uid.slice(0, 6)}`,
+      body: `<p class="muted small" style="margin-bottom:12px">차단된 계정은 해제 전까지 로그인할 수 없습니다.</p>
+        <div class="form-grid">
+          <div class="field"><label>기간</label>
+            <select class="select" id="banMinutes"><option value="60">1시간</option><option value="1440">24시간</option><option value="10080">7일</option><option value="0" selected>영구</option></select></div>
+          <div class="field"><label>사유</label><input class="input" id="banReason" maxlength="80" placeholder="예: 반복적인 욕설" /></div>
+          <p class="form-error" id="banErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '차단하기', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            try {
+              await C.mod.banUid(uid, Number(box.querySelector('#banMinutes').value), box.querySelector('#banReason').value.trim(), role);
+              close(); U.toast('차단했습니다.', 'ok');
+            } catch (e) { box.querySelector('#banErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  function scrollChatBottom() {
+    const log = $('#chatLog');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  /* ══ suggestions ═════════════════════════════════════════════════════ */
+  async function renderSuggest() {
+    const host = $('#suggestList');
+    const addBtn = $('#addSuggestBtn');
+    addBtn.onclick = openSuggestForm;
+    host.innerHTML = '<div class="skeleton"></div>';
+    try {
+      const uid = S().user.uid;
+      const mine = (await store.db.get('/suggestions/' + uid)) || {};
+      const list = Object.keys(mine).map((k) => ({ key: k, ...mine[k] }))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!list.length) { host.innerHTML = emptyBox('📮', '아직 건의한 내용이 없습니다. 학생회에 의견을 보내 보세요.'); return; }
+      host.innerHTML = list.map((s) => `
+        <article class="card ${s.deleted ? 'is-deleted' : ''}" style="padding:16px 18px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            ${s.status === 'answered' ? '<span class="badge badge-green">답변 완료</span>' : '<span class="badge">답변 대기</span>'}
+            ${s.kind === 'annual' ? '<span class="badge badge-lav">학번 변경</span>' : ''}
+            <span class="muted small">${U.esc(U.rel(s.createdAt))}</span>
+          </div>
+          <h3 style="font-size:15.5px;margin-top:8px">${U.esc(s.title || '')}</h3>
+          <p class="muted" style="font-size:13.5px;white-space:pre-wrap;margin-top:6px">${U.esc(s.body || '')}</p>
+          ${s.reply ? `<div style="margin-top:12px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb, var(--sage) 55%, transparent)">
+            <div class="small" style="font-weight:750;color:var(--deep-green)">↳ ${U.esc(s.reply.byName || '학생회')} · ${U.roleLabel(s.reply.byRole || 'studentcouncil')}</div>
+            <div style="font-size:13.5px;white-space:pre-wrap;margin-top:5px">${U.esc(s.reply.text || '')}</div>
+          </div>` : ''}
+        </article>`).join('');
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '건의함을 불러오지 못했습니다.');
+    }
+  }
+
+  function openSuggestForm() {
+    U.modal({
+      title: '건의하기',
+      body: `<p class="muted small" style="margin-bottom:12px">내 건의와 학생회 답변은 나만 볼 수 있습니다.</p>
+        <div class="form-grid">
+          <div class="field"><label>제목 *</label><input class="input" id="sgTitle" maxlength="60" placeholder="예: 도서관 연장 건의" /></div>
+          <div class="field"><label>내용 *</label><textarea class="textarea" id="sgBody" maxlength="1200" placeholder="구체적으로 적어 주시면 답변이 빨라집니다."></textarea></div>
+          <p class="form-error" id="sgErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '보내기', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const title = box.querySelector('#sgTitle').value.trim();
+            const body = box.querySelector('#sgBody').value.trim();
+            const err = box.querySelector('#sgErr');
+            if (!title) { err.textContent = '제목을 입력해 주세요.'; return false; }
+            if (!body) { err.textContent = '내용을 입력해 주세요.'; return false; }
+            try {
+              await store.db.push('/suggestions/' + S().user.uid, {
+                title, body, authorUid: S().user.uid, authorName: S().profile.name || '학생',
+                authorRole: S().role, createdAt: Date.now(), status: 'open', reply: null, deleted: false,
+              });
+              close(); U.toast('건의를 보냈습니다.', 'ok'); renderSuggest();
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ reels ═══════════════════════════════════════════════════════════ */
+  function allowedReelsDomains() {
+    const map = C.settings().allowedReelsDomains || {};
+    return Object.values(map).filter((d) => typeof d === 'string' && d);
+  }
+
+  async function renderReels() {
+    const host = $('#reelList');
+    const addBtn = $('#addReelBtn');
+    addBtn.hidden = !C.featureEnabled('reels', 'write');
+    addBtn.onclick = openReelForm;
+    host.innerHTML = '<div class="skeleton"></div>';
+    try {
+      const all = (await store.db.get('/reels')) || {};
+      let list = Object.keys(all).map((k) => ({ key: k, ...all[k] })).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      if (!C.isAdmin()) list = list.filter((r) => !r.deleted);
+      if (!list.length) { host.innerHTML = emptyBox('🎬', '아직 공유된 릴스가 없습니다.'); return; }
+      host.innerHTML = list.map((r) => {
+        records.set('/reels/' + r.key, r);
+        const canDel = C.canModerateAuthor(r.authorRole || 'user') || r.authorUid === S().user.uid;
+        return `<article class="reel-card ${r.deleted ? 'is-deleted' : ''}">
+          <div class="reel-thumb">🎬</div>
+          <div class="reel-body">
+            <div class="row-between" style="gap:6px;align-items:flex-start">
+              <strong style="font-size:14px">${U.esc(r.title || '릴스')}</strong>
+              <span class="badge badge-lav">${U.esc(r.domain || U.domainOf(r.url))}</span>
+            </div>
+            <div class="reel-url">${U.esc(r.url)}</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <a class="btn btn-sm btn-ghost" href="${U.escAttr(r.url)}" target="_blank" rel="noopener noreferrer">열기 ↗</a>
+              ${canDel ? `<button class="btn btn-sm btn-danger" type="button" data-reel-del="${U.esc(r.key)}">삭제</button>` : ''}
+              <span class="muted small" style="margin-left:auto">${U.esc(r.authorName || '')} · ${U.esc(U.rel(r.createdAt))}</span>
+            </div>
+          </div>
+        </article>`;
+      }).join('');
+      $$('[data-reel-del]', host).forEach((btn) => {
+        btn.onclick = async () => {
+          const r = list.find((x) => x.key === btn.dataset.reelDel);
+          if (!r) return;
+          if (!(C.canModerateAuthor(r.authorRole || 'user') || r.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          const ok = await U.confirmDialog({ title: '릴스를 삭제할까요?', message: r.title || r.url, confirmText: '삭제', danger: true });
+          if (!ok) return;
+          try { await C.mod.softDelete('/reels/' + r.key, r); U.toast('삭제했습니다.', 'ok'); renderReels(); }
+          catch (err) { U.toast(SOP.friendlyError(err)); }
+        };
+      });
+    } catch (e) {
+      host.innerHTML = emptyBox('⚠️', '릴스를 불러오지 못했습니다.');
+    }
+  }
+
+  function openReelForm() {
+    const allowed = allowedReelsDomains();
+    U.modal({
+      title: '릴스 공유',
+      body: `<div class="form-grid">
+        <div class="field"><label>릴스 URL *</label><input class="input" id="reelUrl" type="url" placeholder="https://www.instagram.com/reel/..." /></div>
+        <div class="field"><label>한 줄 소개</label><input class="input" id="reelTitle" maxlength="60" placeholder="어떤 영상인가요?" /></div>
+        <p class="form-note">허용 도메인: ${allowed.map((d) => `<span class="tag">${U.esc(d)}</span>`).join(' ') || '없음 (관리자 설정 필요)'}</p>
+        <p class="form-error" id="reelErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '공유', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const url = box.querySelector('#reelUrl').value.trim();
+            const err = box.querySelector('#reelErr');
+            const host = U.domainOf(url);
+            if (!host) { err.textContent = '올바른 http(s) 주소를 입력해 주세요.'; return false; }
+            if (!allowed.some((d) => U.domainMatches(host, d))) {
+              err.textContent = `허용되지 않은 도메인입니다. (${allowed.join(', ') || '허용 도메인 없음'})`;
+              return false;
+            }
+            try {
+              await store.db.push('/reels', {
+                url, domain: host, title: box.querySelector('#reelTitle').value.trim() || '릴스',
+                authorUid: S().user.uid, authorName: S().profile.name || '학생', authorRole: S().role,
+                createdAt: Date.now(), deleted: false,
+              });
+              close(); U.toast('공유했습니다.', 'ok'); renderReels();
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ profile menu / student id request ═══════════════════════════════ */
+  function openProfileMenu() {
+    const p = S().profile || {};
+    const info = C.myStudentInfo();
+    U.modal({
+      title: '내 정보',
+      body: `<div class="row" style="gap:12px;margin-bottom:14px">
+          ${C.avatarHtml(p.name, S().role)}
+          <div class="grow"><strong>${U.esc(p.name || '학생')}</strong>
+            <div class="muted small">${U.esc(p.email || '')}</div></div>
+          ${C.roleBadge(S().role)}
+        </div>
+        <div class="list" style="gap:8px">
+          <div class="list-item" style="padding:11px 13px"><div class="grow"><div class="muted small">학번</div><strong>${U.esc(info ? info.fullLabel : '미등록')}</strong></div>
+            <button class="btn btn-sm btn-ghost" type="button" id="pmSid">변경 요청</button></div>
+          <div class="list-item" style="padding:11px 13px"><div class="grow"><div class="muted small">오늘 이용 시간</div><strong>${U.esc(U.fmtDuration(S().screen.seconds))}${Number(S().screen.limitMin) ? ` / ${S().screen.limitMin}분` : ''}</strong></div></div>
+        </div>`,
+      actions: [
+        ...(C.isStaff() ? [{ label: '관리자 콘솔', className: 'btn-primary', close: false, onClick: () => { location.href = 'admin/'; } }] : []),
+        { label: '로그아웃', className: 'btn-ghost', onClick: () => store.auth.signOut() },
+        { label: '닫기', className: 'btn-ghost' },
+      ],
+      onMount: (box) => {
+        box.querySelector('#pmSid').onclick = () => { box.parentElement.remove(); openStudentIdRequest(); };
+      },
+    });
+  }
+
+  function openProfileSetup() {
+    if (document.querySelector('.modal-backdrop')) return;
+    U.modal({
+      title: '학번 등록',
+      body: `<p class="muted small" style="margin-bottom:12px">시간표·스케줄·쪽지를 받으려면 학번이 필요합니다.</p>
+        <div class="form-grid">
+          <div class="field"><label>이름</label><input class="input" id="setupName" maxlength="20" value="${U.esc((S().profile && S().profile.name) || '')}" /></div>
+          <div class="field"><label>학번 (5자리)</label><input class="input mono" id="setupSid" maxlength="5" inputmode="numeric" placeholder="10224" /></div>
+          <p class="form-error" id="setupErr"></p>
+        </div>`,
+      actions: [
+        { label: '나중에', className: 'btn-ghost' },
+        {
+          label: '저장', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const name = box.querySelector('#setupName').value.trim();
+            const sid = box.querySelector('#setupSid').value.trim();
+            const err = box.querySelector('#setupErr');
+            const info = U.parseStudentId(sid);
+            if (!name) { err.textContent = '이름을 입력해 주세요.'; return false; }
+            if (!info) { err.textContent = '학번은 5자리 숫자입니다. (예: 10224)'; return false; }
+            try {
+              const existing = await store.db.get('/studentIds/' + info.studentId);
+              if (existing && existing !== S().user.uid) { err.textContent = '이미 등록된 학번입니다.'; return false; }
+              await store.db.set('/studentIds/' + info.studentId, S().user.uid);
+              await store.db.update('/users/' + S().user.uid, {
+                name, studentId: info.studentId, grade: info.grade, classNum: info.classNum, number: info.number,
+              });
+              S().profile = Object.assign({}, S().profile, { name, studentId: info.studentId, grade: info.grade, classNum: info.classNum, number: info.number });
+              close(); U.toast('학번을 등록했습니다.', 'ok');
+              renderChrome(); refreshCurrent();
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  function openStudentIdRequest() {
+    const info = C.myStudentInfo();
+    U.modal({
+      title: '학번 변경 요청',
+      body: `<p class="muted small" style="margin-bottom:12px">학번 변경은 관리자 승인 후 반영됩니다. (현재: <strong>${U.esc(info ? info.studentId : '미등록')}</strong>)</p>
+        <div class="form-grid">
+          <div class="field"><label>새 학번 (5자리)</label><input class="input mono" id="reqSid" maxlength="5" inputmode="numeric" placeholder="20224" /></div>
+          <div class="field"><label>사유</label><input class="input" id="reqReason" maxlength="80" placeholder="예: 2학년 진급" /></div>
+          <p class="form-error" id="reqErr"></p>
+        </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: '요청하기', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const sid = box.querySelector('#reqSid').value.trim();
+            const err = box.querySelector('#reqErr');
+            const parsed = U.parseStudentId(sid);
+            if (!parsed) { err.textContent = '5자리 학번을 입력해 주세요. (예: 20224)'; return false; }
+            if (info && parsed.studentId === info.studentId) { err.textContent = '현재 학번과 같습니다.'; return false; }
+            try {
+              const existing = await store.db.get('/studentIds/' + parsed.studentId);
+              if (existing && existing !== S().user.uid) { err.textContent = '이미 사용 중인 학번입니다.'; return false; }
+              const pending = await store.db.get('/studentIdRequests/' + S().user.uid);
+              if (pending && pending.status === 'pending') { err.textContent = '이미 검토 중인 요청이 있습니다.'; return false; }
+              await store.db.set('/studentIdRequests/' + S().user.uid, {
+                currentId: info ? info.studentId : '',
+                requestedId: parsed.studentId,
+                name: (S().profile && S().profile.name) || '',
+                reason: box.querySelector('#reqReason').value.trim(),
+                status: 'pending', kind: 'manual',
+                createdAt: Date.now(), uid: S().user.uid,
+              });
+              close(); U.toast('학번 변경을 요청했습니다. 관리자 승인을 기다려 주세요.', 'ok');
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  function maybeAnnualReset() {
+    const annual = C.settings().annualStudentIdReset || {};
+    if (!annual.active) return;
+    const p = S().profile || {};
+    if (p.annualResetYear === annual.year) return;
+    const key = 'sop.annual.' + S().user.uid + '.' + annual.year;
+    try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch (e) {}
+    openStudentIdRequest();
+  }
+
+  /* ══ misc ════════════════════════════════════════════════════════════ */
+  function emptyBox(icon, text) {
+    return `<div class="empty"><span class="big">${icon}</span>${U.esc(text)}</div>`;
+  }
+
+  function bindGlobalUi() {
+    $$('#weekToggle [data-week]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $$('#weekToggle [data-week]').forEach((b) => b.classList.toggle('active', b === btn));
+        renderTimetable();
+      });
+    });
+    // delegated goto (static buttons)
+    document.addEventListener('click', (e) => {
+      const g = e.target.closest('[data-goto]');
+      if (g) switchTab(g.dataset.goto);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && document.activeElement && document.activeElement.id === 'chatInput') {
+        e.preventDefault();
+        $('#chatForm').requestSubmit();
+      }
+    });
+  }
+})();

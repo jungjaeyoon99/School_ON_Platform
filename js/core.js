@@ -76,7 +76,7 @@
   function rank(role) { return U.roleRank(role); }
   function isStaff() { return rank(state.role) >= 1; }
   function isAdmin() { return state.role === 'admin'; }
-  function canModerateAuthor(authorRole) { return isStaff() && rank(state.role) > rank(authorRole || 'user'); }
+  function canModerateAuthor(authorRole) { return isStaff() && (state.role === 'admin' || rank(state.role) > rank(authorRole || 'user')); }
   function canActOn(targetRole, action) {
     if (!isStaff()) return false;
     if (rank(state.role) <= rank(targetRole || 'user')) return false;

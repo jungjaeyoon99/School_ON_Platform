@@ -81,7 +81,7 @@ html[data-theme="dark"] .hero {
 }
 .hero .greet { font-size: 13px; font-weight: 700; color: var(--label); letter-spacing: .02em; }
 .hero h1 { font-size: clamp(24px, 4vw, 34px); letter-spacing: -.045em; margin-top: 6px; }
-.hero .sub { color: var(--muted); font-size: 13.5px; margin-top: 8px; max-width: 46ch; }
+.hero .sub { color: var(--muted); font-size: 13.5px; margin-top: 8px; max-width: 62ch; }
 .hero-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 .hero-glass {
   display: inline-flex; align-items: center; gap: 8px;

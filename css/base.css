@@ -535,6 +535,9 @@ html[data-theme="dark"] .toast.ok { background: #2F6A55; color: #EAFBF3; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; }
 
 /* ── Responsive ────────────────────────────────────────────────────────── */
+@media (max-width: 1360px) {
+  .header-tools .user-chip .name { display: none; }
+}
 @media (max-width: 1080px) {
   .header-nav { display: none; }
   .tabbar { display: flex; }

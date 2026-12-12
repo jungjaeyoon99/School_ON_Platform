@@ -1818,6 +1818,11 @@
             for (const row of rows) {
               const sid = row.querySelector('[data-ot-sid]').value.trim();
               if (!sid) continue;
+              /* 학번을 입력하고 바로 '개설 신청' 을 누르면 확인(blur)이 아직 끝나지 않았다.
+                 그때는 여기서 확인을 기다린다 — 첫 클릭이 실패하지 않게 (2026-12-12). */
+              if ((row.dataset.otState || '') !== 'ok' && typeof row.__lookup === 'function') {
+                await row.__lookup();
+              }
               const state = row.dataset.otState || '';
               if (state !== 'ok') {
                 err.textContent = `학번 ${sid} 을(를) 확인해 주세요.`;
@@ -1887,6 +1892,7 @@
               nameEl.style.color = 'var(--danger)';
             }
           };
+          row.__lookup = lookup;
           input.addEventListener('blur', lookup);
           input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookup(); } });
           row.querySelector('[data-ot-del]').onclick = () => {

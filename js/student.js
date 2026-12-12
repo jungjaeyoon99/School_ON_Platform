@@ -497,6 +497,11 @@
         S().profile.status = 'approved';
         U.toast('승인되었습니다. 환영합니다!', 'ok');
         enterApp(user);
+      } else if (next === 'pending') {
+        /* 관리자가 계정을 다시 대기로 되돌린 경우 (2026-12-12) — 앱을 바로 닫고 대기 화면으로. */
+        if (S().profile && S().profile.status === 'pending') return;
+        if (S().profile) S().profile.status = 'pending';
+        showApprovalScreen(user);
       } else if (next === 'rejected') {
         if (S().profile && S().profile.status === 'rejected') return; // 이미 거절 화면
         if (S().profile) S().profile.status = 'rejected';

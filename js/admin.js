@@ -577,15 +577,35 @@
     return bulkReport;
   }
 
+  /* 승인·거절·대기 버튼이 붙는 한 줄.
+     actionable=true : 대기 중인 계정 (승인 권한이 있으면 승인·거절)
+     그 밖에는 **admin 에게만** 상태 전환 버튼(승인으로 / 거절로 / 대기로)을 보여 준다.
+     admin 계정 자신은 어떤 전환 버튼도 붙이지 않는다(거절·대기 불가). */
   function approvalRow(u, actionable) {
     const info = U.parseStudentId(u.studentId);
     const auto = u.autoApproved === true || u.approvedByRole === 'auto';
     const sidLine = info ? U.esc(info.fullLabel)
       : (u.studentId ? `<span class="mono">${U.esc(String(u.studentId))}</span>`
                      : '<span class="badge badge-danger">학번 미등록</span>');
+    const st = u.status || 'approved';
+    const canFlip = S().role === 'admin' && roleOf(u.uid) !== 'admin';
+    const flip = (to, label, cls) => `<button class="btn btn-sm ${cls}" type="button" data-flip="${U.escAttr(u.uid)}" data-flip-to="${to}">${label}</button>`;
+    let actions = '';
+    if (actionable) {
+      actions = `<div class="row" style="gap:6px">
+        <button class="btn btn-sm btn-primary" type="button" data-approve="${U.escAttr(u.uid)}">승인</button>
+        <button class="btn btn-sm btn-ghost" type="button" data-reject="${U.escAttr(u.uid)}">거절</button>
+      </div>`;
+    } else if (canFlip && st === 'rejected') {
+      actions = `<div class="row" style="gap:6px">${flip('approved', '승인으로', 'btn-primary')}${flip('pending', '대기로', 'btn-ghost')}</div>`;
+    } else if (canFlip && st === 'approved') {
+      actions = `<div class="row" style="gap:6px">${flip('rejected', '거절로', 'btn-ghost')}${flip('pending', '대기로', 'btn-ghost')}</div>`;
+    } else if (canFlip && st === 'pending') {
+      actions = `<div class="row" style="gap:6px">${flip('approved', '승인으로', 'btn-primary')}${flip('rejected', '거절로', 'btn-ghost')}</div>`;
+    }
     return `<div class="row-item" style="flex-wrap:wrap" data-approval-row="${U.escAttr(u.uid)}">
       <div class="grow">
-        <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(u.status)}${auto ? ' <span class="badge">자동</span>' : ''}</div>
+        <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(st)}${auto ? ' <span class="badge">자동</span>' : ''}</div>
         <div class="sub">${sidLine}${u.email ? ' · ' + U.esc(u.email) : ''}</div>
         <div class="sub">${U.esc(U.fmtDateTime(u.createdAt))} 가입</div>
         <div class="sub mono" style="font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -593,10 +613,7 @@
           <button class="btn btn-sm btn-ghost" type="button" data-copy-uid="${U.escAttr(u.uid)}" style="padding:1px 7px;font-size:11px">복사</button>
         </div>
       </div>
-      ${actionable ? `<div class="row" style="gap:6px">
-        <button class="btn btn-sm btn-primary" type="button" data-approve="${U.escAttr(u.uid)}">승인</button>
-        <button class="btn btn-sm btn-ghost" type="button" data-reject="${U.escAttr(u.uid)}">거절</button>
-      </div>` : ''}
+      ${actions}
     </div>`;
   }
 
@@ -649,19 +666,82 @@
     });
   }
 
+  /* 상태 전환 버튼(승인으로 / 거절로 / 대기로) — **admin 전용**.
+     직원(subadmin·studentcouncil)에게는 이 버튼이 아예 그려지지 않는다(approvalRow 참고).
+     규칙도 직원에게는 pending → approved/rejected 만 열어 두므로, 버튼을 만들어 넣어도 서버가 거부한다. */
+  function bindStatusFlips(scope, host, lookup, after) {
+    const refreshView = after || (async () => { await refreshUsers(); buildNav(); renderApprovals(host); });
+    const findUser = (uid) => (lookup && lookup.find((x) => x.uid === uid))
+      || (host.__pending || []).find((x) => x.uid === uid) || allUsers[uid] || {};
+    $$('[data-flip]', scope).forEach((btn) => {
+      const uid = btn.dataset.flip;
+      const to = btn.dataset.flipTo;
+      const u = findUser(uid);
+      const name = u.name || '학생';
+      const label = to === 'approved' ? '승인' : (to === 'rejected' ? '거절' : '대기');
+      const run = async (extra, done) => {
+        btn.disabled = true;
+        try {
+          await C.setSignupStatus(uid, to, extra || {});
+          U.toast(`${name} 계정을 ${label} 상태로 바꿨습니다.`, 'ok');
+          await refreshView();
+          return true;
+        } catch (e) { btn.disabled = false; if (done) done(SOP.friendlyError(e)); else U.toast(SOP.friendlyError(e)); return false; }
+      };
+      btn.onclick = () => {
+        if (to === 'approved') { run(); return; }
+        if (to === 'rejected') {
+          U.modal({
+            title: `가입 거절로 변경 · ${name}`,
+            body: `<p class="muted small" style="margin-bottom:12px">이 계정을 거절 상태로 바꿉니다. 앱에 들어갈 수 없고, 로그인하면 거절 안내가 보입니다.</p>
+              <div class="form-grid">
+                <div class="field"><label>사유 (선택, 학생에게 보입니다)</label><input class="input" id="flReason" maxlength="80" placeholder="예: 학번이 확인되지 않음" /></div>
+                <p class="form-error" id="flErr"></p>
+              </div>`,
+            actions: [
+              { label: '취소', className: 'btn-ghost' },
+              {
+                label: '거절로 변경', className: 'btn-primary', close: false,
+                onClick: async (box, close) => {
+                  const reason = box.querySelector('#flReason').value.trim();
+                  const ok = await run(reason ? { rejectReason: reason } : null,
+                    (msg) => { box.querySelector('#flErr').textContent = msg; });
+                  if (ok) close();
+                  return false;
+                },
+              },
+            ],
+          });
+          return;
+        }
+        /* pending — 자동 승인이 켜져 있으면 다음 로그인에 다시 승인될 수 있음을 알린다. */
+        U.confirmDialog({
+          title: `대기로 변경 · ${name}`,
+          message: '이 계정을 <strong>승인 대기</strong>로 되돌립니다. 계정은 앱을 쓸 수 없게 되고, 승인 명단에 다시 올라갑니다.'
+            + (C.autoApproveOn() ? '<br/><br/>⚠️ 지금 <strong>자동 승인</strong>이 켜져 있어, 이 학생이 다시 로그인하면 자동으로 승인됩니다. 자동 승인을 먼저 끄세요.' : ''),
+          confirmText: '대기로 변경',
+          cancelText: '취소',
+        }).then((go) => { if (go) run(); });
+      };
+    });
+  }
+
   async function renderApprovals(host) {
     if (!C.canApproveSignups()) { host.innerHTML = empty('🔐', '회원가입 승인 권한이 없습니다.'); return; }
     await refreshUsers();
     const pending = pendingList;
     const everyone = C.isAdmin() ? Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) })) : [];
+    const isAdmin = S().role === 'admin';
+    /* 관리자에게는 승인된 계정도 목록에 보여 준다 — 거절·대기로 되돌리는 버튼이 붙는다.
+       (기록이 남지 않은 예전 계정도 상태를 바꿀 수 있어야 하므로 statusBy 유무로 거르지 않는다) */
     const decided = everyone
-      .filter((u) => u.status === 'rejected' || (u.status === 'approved' && (u.statusBy || u.approvedBy)))
+      .filter((u) => u.status === 'rejected' || u.status === 'approved'
+        || (isAdmin && u.status !== 'pending' && (u.statusBy || u.approvedBy)))
       .sort((a, b) => (b.statusUpdatedAt || 0) - (a.statusUpdatedAt || 0))
-      .slice(0, 25);
+      .slice(0, isAdmin ? 40 : 25);
     const approvedCount = everyone.filter((u) => u.status === 'approved' && (u.statusBy || u.approvedBy)).length;
     const rejectedCount = everyone.filter((u) => u.status === 'rejected').length;
     const toggleOn = C.approvalToggles();
-    const isAdmin = S().role === 'admin';
     const autoOn = C.autoApproveOn();
     const myHint = S().role === 'admin'
       ? '관리자는 항상 승인할 수 있습니다. 역할별 승인 권한은 「승인 권한 관리」에서 바꿉니다.'
@@ -682,7 +762,7 @@
           <button class="btn btn-primary" type="button" id="apvLookupBtn">찾기</button>
           <button class="btn btn-ghost" type="button" data-retry-users>다시 불러오기</button>
         </div>
-        <p class="hint" style="margin-top:6px">대기 목록에 보이지 않는 계정도 학번·UID로 찾아 바로 승인·거절할 수 있습니다.</p>
+        <p class="hint" style="margin-top:6px">대기 목록에 보이지 않는 계정도 학번·UID로 찾아 바로 승인·거절할 수 있습니다.${isAdmin ? ' 승인·거절된 계정은 여기서 상태를 되돌릴 수 있습니다.' : ''}</p>
         <div id="apvLookupResult" style="margin-top:10px"></div>
       </div>
       <div class="admin-card">
@@ -702,6 +782,9 @@
         <div class="list" style="gap:8px">
           ${decided.length ? decided.map((u) => approvalRow(u, false)).join('') : '<p class="hint">아직 처리한 기록이 없습니다.</p>'}
         </div>
+        <p class="hint" style="margin-top:12px">${isAdmin
+          ? '관리자는 <strong>승인 · 거절 · 대기</strong> 사이를 자유롭게 바꿀 수 있습니다. 관리자 계정은 거절·대기로 바꿀 수 없습니다.'
+          : '상태를 되돌리는 것은 관리자만 할 수 있습니다.'}</p>
       </div>`;
 
     $$('[data-copy-uid]', host).forEach((btn) => {
@@ -714,6 +797,8 @@
     /* 승인·거절 버튼 — 목록과 찾기 결과를 함께 처리한다. */
     host.__pending = pending;
     bindApprovalActions(host, host, null);
+    /* 상태 전환(승인으로·거절로·대기로) — admin 의 화면에만 버튼이 그려진다. */
+    bindStatusFlips(host, host, null);
 
     /* 다시 불러오기 — 목록이 비었거나 읽기 실패 안내가 똈을 때 */
     $$('[data-retry-users]', host).forEach((btn) => {
@@ -752,10 +837,13 @@
         return;
       }
       const row = Object.assign({}, profile, { uid, status: profile.status || 'approved' });
-      const actionable = row.status === 'approved' ? false : true;
-      box.innerHTML = `<div class="list" style="gap:8px">${approvalRow(row, actionable)}</div>`
-        + (row.status === 'approved' ? '<p class="hint">이미 승인된 계정입니다.</p>' : '');
+      /* 대기 중인 계정만 승인·거절 버튼. 승인·거절된 계정은 아래 상태 전환 버튼(admin)으로 바꾼다. */
+      const actionable = row.status === 'pending';
+      const stateHint = row.status === 'approved' ? '<p class="hint">이미 승인된 계정입니다.</p>'
+        : (row.status === 'rejected' ? '<p class="hint">거절된 계정입니다.</p>' : '');
+      box.innerHTML = `<div class="list" style="gap:8px">${approvalRow(row, actionable)}</div>` + stateHint;
       bindApprovalActions(box, host, [row]);
+      bindStatusFlips(box, host, [row]);
       $$('[data-copy-uid]', box).forEach((btn) => {
         btn.onclick = async () => { await U.copyText(btn.dataset.copyUid); U.toast('UID를 복사했습니다.', 'ok'); };
       });
@@ -1823,7 +1911,7 @@
 
   /* ══ 운영 기록 (감사 로그 실시간) ═══════════════════════════════════════ */
   const AUDIT_LABELS = {
-    signupApprove: '가입 승인', signupReject: '가입 거절', softDelete: '소프트 삭제', restore: '복구',
+    signupApprove: '가입 승인', signupReject: '가입 거절', signupPending: '가입 대기로 변경', softDelete: '소프트 삭제', restore: '복구',
     timeout: '이용 제한', banUid: '계정 차단', banIp: 'IP 차단', unbanUid: '차단 해제', unbanIp: 'IP 차단 해제',
     clearTimeout: '제한 해제', ontalkRoomCreate: 'ON톡 개설', ontalkRoomApprove: 'ON톡 승인',
     ontalkRoomReject: 'ON톡 거절', ontalkRoomSuspend: 'ON톡 중지', ontalkRoomResume: 'ON톡 해제',

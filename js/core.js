@@ -162,11 +162,24 @@
     }
   }
 
+  /* 승인·거절·대기 상태 바꾸기.
+     - pending → approved / rejected : 승인 권한이 있는 사람(admin, 토글이 켜진 부관리자·학생회)
+     - rejected → approved, approved → rejected, approved/rejected → pending
+       : **admin 전용** 상태 전환 (2026-12-12 「승인↔거절↔대기」 요청)
+     규칙도 같은 경계를 강제한다(직원은 pending 에서만, admin 만 되돌린다).
+     낮은 역할이 부르면 화면에서 먼저 막고, 규칙이 최종 거부한다. */
   async function setSignupStatus(uid, status, extra) {
     if (!state.user) throw new Error('로그인이 필요합니다.');
     if (!canApproveSignups()) throw new Error('회원가입 승인 권한이 없습니다.');
     if (!uid) throw new Error('대상 계정이 없습니다.');
-    if (status !== 'approved' && status !== 'rejected') throw new Error('잘못된 상태입니다.');
+    if (status !== 'approved' && status !== 'rejected' && status !== 'pending') throw new Error('잘못된 상태입니다.');
+    let current = null;
+    try { current = await state.store.db.get('/users/' + uid + '/status'); } catch (e) { current = null; }
+    const from = current || 'pending';
+    const adminOnly = status === 'pending' || from === 'rejected' || from === 'approved';
+    if (adminOnly && state.role !== 'admin') {
+      throw new Error('승인·거절된 계정의 상태를 되돌리는 것은 관리자만 할 수 있습니다.');
+    }
     const now = Date.now();
     const patch = Object.assign({
       status,
@@ -175,11 +188,30 @@
       statusByRole: state.role,
     }, status === 'approved' ? { approvedAt: now, approvedBy: state.user.uid, approvedByRole: state.role } : {},
        extra || {});
+    /* 대기로 되돌리면 거절 사유는 지운다(지난 승인 기록은 남겨 둔다 — 규칙이 삭제를 막지 않는 필드만). */
+    if (status === 'pending') patch.rejectReason = null;
     await state.store.db.update('/users/' + uid, patch);
-    /* 대기 명단에서도 뺀다 (다른 역할이 목록을 볼 때 이미 처리된 신청이 남지 않게). */
-    try { await state.store.db.remove('/signupPending/' + uid); } catch (e) { /* 무시 */ }
-    await pushAudit(status === 'approved' ? 'signupApprove' : 'signupReject', 'users/' + uid,
-      { status, reason: (extra && extra.rejectReason) || '' });
+    if (status === 'pending') {
+      /* 다시 대기로 돌아간 계정은 승인 명단(/signupPending)에도 다시 올린다.
+         학번 5자리가 있는 계정만 (명단 규칙이 학번을 요구한다). */
+      try {
+        const p = (await state.store.db.get('/users/' + uid)) || {};
+        const sid = String(p.studentId || '');
+        if (/^[0-9]{5}$/.test(sid)) {
+          await state.store.db.set('/signupPending/' + uid, {
+            name: p.name || '학생', studentId: sid, email: p.email || '',
+            createdAt: Number(p.createdAt) > 0 ? Number(p.createdAt) : now,
+            status: 'pending', uid,
+          });
+        }
+      } catch (e) { console.warn('signup queue re-add failed', e); }
+    } else {
+      /* 대기 명단에서도 뺀다 (다른 역할이 목록을 볼 때 이미 처리된 신청이 남지 않게). */
+      try { await state.store.db.remove('/signupPending/' + uid); } catch (e) { /* 무시 */ }
+    }
+    const auditType = status === 'approved' ? 'signupApprove' : (status === 'rejected' ? 'signupReject' : 'signupPending');
+    await pushAudit(auditType, 'users/' + uid,
+      { status, from, reason: (extra && extra.rejectReason) || '' });
     return patch;
   }
 

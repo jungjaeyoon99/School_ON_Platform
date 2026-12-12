@@ -735,7 +735,12 @@
     return false;
   }
   /* 중지·해제: 관리자, (부관리자 토글 켜짐). 삭제는 관리자만. */
-  function canSuspendRooms() { return state.role === 'admin' || (state.role === 'subadmin' && ontalkRole('subadmin')); }
+  function canSuspendRooms() {
+    if (state.role === 'admin') return true;
+    if (state.role !== 'subadmin' || !ontalkRole('subadmin')) return false;
+    /* 「관리자 권한 관리」에서 중지·해제를 끄면 화면에서도 막는다(규칙도 같은 키를 본다). */
+    return adminTabAccessValue('ontalk_suspend', 'subadmin') !== false;
+  }
   function canDeleteRooms() { return state.role === 'admin'; }
 
   function pad2(n) { return String(n).padStart(2, '0'); }

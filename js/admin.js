@@ -34,7 +34,7 @@
     { key: 'screentime', label: '스크린타임', icon: '⏱️', roles: ['admin'], desc: '이용 한도·기간 제한', render: renderScreenTime },
     { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin'], desc: '학교·링크 설정', render: renderSettings },
     { key: 'approvalSettings', label: '승인 권한 관리', icon: '🔐', roles: ['admin'], locked: true, desc: '역할별 승인 권한 토글', render: renderApprovalSettings },
-    { key: 'tabAccess', label: '탭 접근 관리', icon: '🔑', roles: ['admin'], locked: true, desc: '역할별 관리자 탭 접근', render: renderTabAccess },
+    { key: 'tabAccess', label: '권한 관리', icon: '🔑', roles: ['admin'], locked: true, desc: '역할별 탭 접근·동작 권한', render: renderTabAccess },
   ];
 
   /* admin 콘솔 탭 접근 규칙
@@ -107,6 +107,7 @@
       await refreshUsers();
       buildNav();
       startTabAccessWatch();
+      startPermissionWatch();
       const key = location.hash.replace('#', '');
       goTo(SECTIONS.some((s) => s.key === key) ? key : firstAllowedKey());
     });
@@ -199,8 +200,9 @@
   let tabAccessOff = null;
   function startTabAccessWatch() {
     if (tabAccessOff) { try { tabAccessOff(); } catch (e) {} tabAccessOff = null; }
-    tabAccessOff = C.watchAdminTabAccess(() => {
+    tabAccessOff = C.watchAdminTabAccess((map) => {
       if (!S().user || !C.isStaff() || $('#shell').hidden) return;
+      C.state.tabAccess = map || {};
       buildNav();
       const sec = SECTIONS.find((s) => s.key === current) || SECTIONS[0];
       if (!sectionAllowed(sec)) {
@@ -715,71 +717,174 @@
     });
   }
 
-  /* ══ 관리자 탭 접근 (중앙 설정 · 실시간) ═══════════════════════════════
-     탭마다 토글을 흘어 놓지 않고 여기 한 곳에서 역할별 접근을 정한다.
-     admin 은 항상 허용(끌 수 없음), 탭 접근 관리·승인 권한 관리는 다른 역할에 열지 않는다. */
-  const TAB_SENSITIVE = {
+  /* ══ 관리자 권한 관리 (중앙 설정 · 실시간) ═════════════════════════════
+     탭 접근뿐 아니라 **동작(권한)** 까지 한 화면에서 역할별로 정한다.
+       · 콘솔 접근 : 그 탭을 볼 수 있는가
+       · 운영 권한 : 탭 안에서 실제로 할 수 있는 일 (공지 전송, 승인, 답변, 차단 …)
+       · 관리자 전용 : 어떤 역할에도 열 수 없음 (토글 자체를 만들지 않음)
+     admin 은 항상 ON 이고 끌 수 없다. 저장은 /settings/adminTabAccess/{키}/{역할} 또는
+     기존 권한 노드(승인·답변·운영기록·ON톡)를 그대로 쓴다. */
+  const CAP_GROUPS = [
+    { key: 'view', label: '콘솔 접근', hint: '관리자 콘솔의 탭을 볼 수 있는 역할' },
+    { key: 'action', label: '운영 권한', hint: '탭 안에서 실제로 할 수 있는 일' },
+    { key: 'fixed', label: '관리자 전용 (고정)', hint: '어떤 역할에도 열 수 없습니다' },
+  ];
+
+  /* 관리자 전용 — 토글을 만들지 않고 — 로 표시한다. 규칙도 admin 만 허용한다. */
+  const FIXED_CAPS = [
+    { key: 'perm_settings', group: 'fixed', label: '권한 설정', desc: '승인 권한 관리 · 관리자 권한 관리 화면 자체' },
+    { key: 'access_logs', group: 'fixed', label: '접속 기록 조회', desc: 'IP·방문 로그 (/access)' },
+    { key: 'access_restrict', group: 'fixed', label: '학급·학년 이용 제한', desc: '반·학년 전체 차단 (/restrictions)' },
+    { key: 'ontalk_view', group: 'fixed', label: 'ON톡 대화 열람', desc: '방 대화 실시간 보기 — 규칙에서 admin 전용' },
+    { key: 'ontalk_delete', group: 'fixed', label: 'ON톡 방 삭제·복구', desc: '규칙에서 admin 전용' },
+    { key: 'roles', group: 'fixed', label: '역할(role) 변경', desc: 'Firebase Console 에서만' },
+  ];
+
+  /* 학생회에게는 토글 자체를 만들지 않는 탭 (관리·민감). 규칙도 studentcouncil:true 를 거부한다. */
+  const VIEW_CAP_SUBADMIN_ONLY = ['tabs', 'timetable', 'userlimits', 'accounts', 'reels', 'screentime', 'settings'];
+  const VIEW_CAP_RISK = {
     messages: '켜면 그 역할이 전체 쪽지를 보내고 보낸 쪽지 목록을 볼 수 있습니다.',
     accounts: '켜면 그 역할이 전체 학생의 이름·학번·이메일 목록을 볼 수 있습니다.',
     screentime: '켜면 그 역할이 전체 이용 한도·기간 제한을 바꿀 수 있습니다.',
     userlimits: '켜면 그 역할이 자기보다 낮은 계정의 탭을 제한할 수 있습니다.',
     settings: '켜면 그 역할이 학교 이름·링크를 바꿀 수 있습니다.',
-    access: '켜면 그 역할이 차단·IP 관리 화면을 열 수 있습니다. (차단은 부관리자까지)',
-    audit: '운영 기록은 부관리자에게만 열 수 있습니다. (학생회 고정 불가)',
+    timetable: '켜면 그 역할이 허용 학교·차단 반을 바꿀 수 있습니다.',
+    tabs: '켜면 그 역할이 학생 포털 탭을 끌 수 있습니다.',
   };
 
-  function tabAccessCell(sec, role) {
-    const lockedRow = !!sec.locked || roleFixLocked(sec, role);
-    const value = C.adminTabAccessValue(sec.key, role);
-    const explicit = typeof value === 'boolean';
-    const checked = !lockedRow && (value === true || (value === null && sectionDefaultAllowed(sec, role)));
-    const label = U.roleLabel(role);
+  /* 동작(권한) — source 가 있으면 기존 권한 노드를 그대로 읽고 쓴다(단일 출처). */
+  const ACTION_CAPS = [
+    { key: 'notices_send', group: 'action', label: '공지사항 전송', desc: '공지를 쓰고 고칩니다. (공지 탭 접근과 별개)', roles: ['subadmin', 'studentcouncil'], yes: true },
+    { key: 'approvals_status', group: 'action', label: '회원가입 승인·거절', desc: '가입 신청을 승인하거나 거절합니다.', source: 'signup', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'suggestions_reply', group: 'action', label: '건의함 답변·정리', desc: '건의에 답변하고 건의를 정리합니다.', source: 'reply', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'ontalk_approve', group: 'action', label: 'ON톡 개설 승인·거절', desc: '새 채팅방 개설을 승인하거나 거절합니다.', source: 'ontalk', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'ontalk_suspend', group: 'action', label: 'ON톡 중지·해제', desc: '채팅방을 중지하거나 다시 엽니다. (관리자 개설 방 제외)', roles: ['subadmin'], yes: true },
+    { key: 'studentids_edit', group: 'action', label: '학번 변경·승인', desc: '학번 인덱스를 고치고 변경 요청을 처리합니다.', roles: ['subadmin', 'studentcouncil'], yes: true },
+    { key: 'access_ban', group: 'action', label: '계정·IP 차단·해제', desc: '차단 기록을 만들고 해제합니다.', roles: ['subadmin'], yes: true },
+    { key: 'access_timeout', group: 'action', label: '이용 시간 제한', desc: '로그인을 정해진 시간 동안 막습니다.', roles: ['subadmin', 'studentcouncil'], yes: true },
+    { key: 'audit', group: 'action', label: '운영 기록 열람', desc: '감사 로그를 읽습니다. (관리자 기록은 제외)', source: 'moderation', roles: ['subadmin'] },
+  ];
+
+  function viewCaps() {
+    return SECTIONS.filter((sec) => !sec.locked && sec.key !== 'audit').map((sec) => {
+      const roles = sec.key === 'audit' ? [] :
+        (VIEW_CAP_SUBADMIN_ONLY.indexOf(sec.key) >= 0 ? ['subadmin'] : ['subadmin', 'studentcouncil']);
+      return {
+        key: sec.key, group: 'view', label: sec.label, desc: sec.desc, icon: sec.icon,
+        view: sec, roles, risk: VIEW_CAP_RISK[sec.key] || '',
+      };
+    });
+  }
+
+  function capList() {
+    return viewCaps().concat(ACTION_CAPS, FIXED_CAPS);
+  }
+
+  function capValue(cap, role) {
+    if (role === 'admin') return true;
+    if (cap.fixed) return null;
+    if (!cap.roles || cap.roles.indexOf(role) < 0) return null;     // 셀 자체를 만들지 않음
+    if (cap.source === 'signup') return C.approvalToggles()[role] === true;
+    if (cap.source === 'reply') return C.suggestionReplyToggles()[role] === true;
+    if (cap.source === 'moderation') return C.moderationViewOn();
+    if (cap.source === 'ontalk') {
+      const roles = (C.ontalkCfg() || {}).roles || {};
+      return roles[role] === true;
+    }
+    const stored = C.adminTabAccessValue(cap.key, role);
+    if (typeof stored === 'boolean') return stored;
+    if (cap.view) return sectionDefaultAllowed(cap.view, role);
+    return cap.yes === true;
+  }
+  function capExplicit(cap, role) {
+    if (cap.fixed || cap.source) return false;
+    return typeof C.adminTabAccessValue(cap.key, role) === 'boolean';
+  }
+
+  async function capSet(cap, role, on) {
+    if (S().role !== 'admin') throw new Error('권한은 관리자만 바꿀 수 있습니다.');
+    if (cap.source === 'signup') {
+      await store.db.set('/settings/signupApproval/roles/' + role, on === true);
+      await C.loadSettings();
+    } else if (cap.source === 'reply') {
+      await store.db.set('/settings/suggestionReply/roles/' + role, on === true);
+      await C.loadSettings();
+    } else if (cap.source === 'moderation') {
+      if (role !== 'subadmin') throw new Error('운영 기록은 부관리자까지만 열 수 있습니다.');
+      await store.db.set('/settings/moderationView/subadmin', on === true);
+      await C.loadSettings();
+    } else if (cap.source === 'ontalk') {
+      await store.db.set('/ontalk/settings/roles/' + role, on === true);
+      await C.ontalk.loadSettings();
+    } else {
+      await C.setAdminTabAccess(cap.key, role, on === true);
+    }
+    buildNav();
+  }
+
+  function capCell(cap, role) {
+    if (role === 'admin') return '<td><span class="badge badge-accent">✔ 항상</span></td>';
+    if (cap.fixed) return '<td><span class="muted" title="관리자 전용입니다">—</span></td>';
+    if (!cap.roles || cap.roles.indexOf(role) < 0) {
+      return '<td><span class="muted" title="이 역할에는 열 수 없습니다 (규칙에서도 거부)">—</span></td>';
+    }
+    const on = capValue(cap, role) === true;
     return `<td style="white-space:nowrap">
-      ${lockedRow
-        ? '<span class="badge" title="이 역할에는 열 수 없습니다.">🔒 고정</span>'
-        : `<label class="switch"><input type="checkbox" data-tab-access="${sec.key}:${role}" aria-label="${U.escAttr(sec.label)} · ${U.escAttr(label)}" ${checked ? 'checked' : ''} /><span></span></label>`}
-      ${explicit && !lockedRow ? `<button class="btn btn-sm btn-ghost" type="button" data-tab-reset="${sec.key}:${role}" title="기본값으로 되돌리기">↺</button>` : ''}
+      <label class="switch"><input type="checkbox" data-cap="${cap.key}:${role}"
+        aria-label="${U.escAttr(cap.label)} · ${U.escAttr(U.roleLabel(role))}" ${on ? 'checked' : ''} /><span></span></label>
+      ${capExplicit(cap, role) ? `<button class="btn btn-sm btn-ghost" type="button" data-cap-reset="${cap.key}:${role}" title="기본값으로 되돌리기">↺</button>` : ''}
     </td>`;
+  }
+
+  function capGroupCard(groupKey) {
+    const g = CAP_GROUPS.find((x) => x.key === groupKey);
+    const rows = capList().filter((c) => c.group === groupKey);
+    const headers = groupKey === 'fixed' ? ['권한', '관리자', '부관리자', '학생회'] : ['권한', '관리자', '부관리자', '학생회'];
+    return `<div class="admin-card">
+      <h3>${U.esc(g.label)} <span class="badge">${rows.length}</span></h3>
+      <p class="hint" style="margin-bottom:10px">${U.esc(g.hint)}</p>
+      <div class="table-wrap"><table class="table cap-table">
+        <thead><tr>${headers.map((h) => `<th>${U.esc(h)}</th>`).join('')}</tr></thead>
+        <tbody>
+          ${rows.map((cap) => `<tr>
+            <td><div style="display:flex;gap:8px;align-items:center">
+              <span style="font-size:15px">${cap.icon || (groupKey === 'fixed' ? '🔒' : '⚙️')}</span>
+              <div><div style="font-weight:700;font-size:13.2px">${U.esc(cap.label)}${cap.risk ? ` <span class="badge badge-accent" title="${U.escAttr(cap.risk)}">주의</span>` : ''}</div>
+                <div class="sub">${U.esc(cap.desc || '')}</div></div>
+            </div></td>
+            ${capCell(cap, 'admin')}${capCell(cap, 'subadmin')}${capCell(cap, 'studentcouncil')}
+          </tr>`).join('')}
+        </tbody>
+      </table></div>
+    </div>`;
   }
 
   async function renderTabAccess(host) {
     await C.loadSettings().catch(() => {});
-    const rows = SECTIONS.filter((s) => s.key !== 'tabAccess');
-    host.innerHTML = panelHead('탭 접근 관리',
-      '관리자 콘솔 탭마다 부관리자·학생회의 접근을 정합니다. 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') + `
+    await C.ontalk.loadSettings().catch(() => {});
+    host.innerHTML = panelHead('관리자 권한 관리',
+      '역할별로 콘솔 탭과 동작 권한을 한 곳에서 정합니다. 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') +
+      capGroupCard('view') + capGroupCard('action') + capGroupCard('fixed') + `
       <div class="admin-card">
-        <div class="table-wrap"><table class="table tab-access-table">
-          <thead><tr><th>탭</th><th>관리자</th><th>부관리자</th><th>학생회</th></tr></thead>
-          <tbody>
-            ${rows.map((sec) => `<tr>
-              <td><div style="display:flex;gap:8px;align-items:center">
-                <span style="font-size:16px">${sec.icon}</span>
-                <div><div style="font-weight:700;font-size:13.2px">${U.esc(sec.label)}${TAB_SENSITIVE[sec.key] ? ' <span class="badge badge-accent" title="' + U.escAttr(TAB_SENSITIVE[sec.key]) + '">주의</span>' : ''}</div>
-                  <div class="sub">${U.esc(sec.desc || '')}</div></div>
-              </div></td>
-              <td><span class="badge badge-accent">✔ 항상</span></td>
-              ${tabAccessCell(sec, 'subadmin')}
-              ${tabAccessCell(sec, 'studentcouncil')}
-            </tr>`).join('')}
-          </tbody>
-        </table></div>
-        <p class="hint" style="margin-top:12px">
-          · <strong>관리자(admin)는 모든 탭을 항상 사용</strong>할 수 있고, 어떤 역할도 관리자의 접근을 막을 수 없습니다.<br/>
-          · 「탭 접근 관리」와 「승인 권한 관리」는 관리자 전용으로 고정입니다. <strong>운영 기록</strong>은 학생회에 열 수 없습니다.<br/>
-          · 처음(값 없음)에는 지금까지의 기본값을 그대로 따릅니다. ↺ 를 누르면 그 기본값으로 돌아갑니다.<br/>
-          · 켜 두어도 <strong>승인·답변·열람 권한 토글</strong>이 꺼져 있으면 탭 안의 기능은 따로 제한됩니다.
+        <p class="hint">
+          · <strong>관리자(admin)는 항상 가능</strong>하고, 어떤 역할도 관리자를 막을 수 없습니다. (<span class="badge badge-accent">✔ 항상</span>)<br/>
+          · <strong>—</strong> 는 그 역할에 원래 열 수 없는 권한입니다. 토글을 만들지 않고, 규칙도 <code>studentcouncil: true</code> 같은 쓰기를 거부합니다.<br/>
+          · 값이 없으면 지금까지의 기본값을 따르고, ↺ 를 누르면 기본값으로 돌아갑니다.<br/>
+          · 탭을 꺼도 그 안의 <strong>동작 권한</strong>은 따로입니다(예: 공지 탭은 보되 전송은 못 하게).
         </p>
       </div>`;
 
-    $$('[data-tab-access]', host).forEach((input) => {
+    $$('[data-cap]', host).forEach((input) => {
       input.onchange = async () => {
-        if (S().role !== 'admin') { input.checked = !input.checked; U.toast('탭 접근은 관리자만 바꿀 수 있습니다.'); return; }
-        const [tab, role] = input.dataset.tabAccess.split(':');
+        if (S().role !== 'admin') { input.checked = !input.checked; U.toast('권한은 관리자만 바꿀 수 있습니다.'); return; }
+        const [key, role] = input.dataset.cap.split(':');
+        const cap = capList().find((c) => c.key === key);
+        if (!cap) { input.checked = !input.checked; return; }
         const next = input.checked;
         input.disabled = true;
         try {
-          await C.setAdminTabAccess(tab, role, next);
-          U.toast(`${U.roleLabel(role)} · ${(SECTIONS.find((s) => s.key === tab) || {}).label || tab} 탭을 ${next ? '열었습니다' : '닫았습니다'}.`, 'ok');
+          await capSet(cap, role, next);
+          U.toast(`${U.roleLabel(role)} · ${cap.label} ${next ? '허용' : '해제'}`, 'ok');
           await renderTabAccess(host);
         } catch (e) {
           input.checked = !next;
@@ -788,12 +893,12 @@
         }
       };
     });
-    $$('[data-tab-reset]', host).forEach((btn) => {
+    $$('[data-cap-reset]', host).forEach((btn) => {
       btn.onclick = async () => {
-        const [tab, role] = btn.dataset.tabReset.split(':');
+        const [key, role] = btn.dataset.capReset.split(':');
         btn.disabled = true;
         try {
-          await C.clearAdminTabAccess(tab, role);
+          await C.clearAdminTabAccess(key, role);
           U.toast('기본값으로 되돌렸습니다.', 'ok');
           await renderTabAccess(host);
         } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
@@ -803,13 +908,35 @@
 
   /* 실시간 변경 시 토글만 다시 맞춘다(입력 중인 화면을 새로 그리지 않는다). */
   function syncTabAccessControls() {
-    $$('[data-tab-access]').forEach((input) => {
-      const [tab, role] = input.dataset.tabAccess.split(':');
-      const sec = SECTIONS.find((s) => s.key === tab);
-      if (!sec || sec.locked || roleFixLocked(sec, role)) return;
-      const value = C.adminTabAccessValue(tab, role);
-      input.checked = value === true || (value === null && sectionDefaultAllowed(sec, role));
+    $$('[data-cap]').forEach((input) => {
+      const [key, role] = input.dataset.cap.split(':');
+      const cap = capList().find((c) => c.key === key);
+      if (!cap || cap.fixed || !cap.roles || cap.roles.indexOf(role) < 0) return;
+      input.checked = capValue(cap, role) === true;
     });
+  }
+
+  /* /settings·/ontalk/settings 가 다른 곳(다른 관리자 창)에서 바뀌어도 실시간 반영. */
+  let settingsWatchOff = [];
+  function startPermissionWatch() {
+    stopPermissionWatch();
+    const refresh = async () => {
+      await C.loadSettings().catch(() => {});
+      await C.ontalk.loadSettings().catch(() => {});
+      if (!S().user || !C.isStaff() || $('#shell').hidden) return;
+      buildNav();
+      if (current === 'tabAccess') syncTabAccessControls();
+    };
+    settingsWatchOff.push(store.db.watch('/settings', (value) => {
+      C.state.settings = C.mergeSettings(value);
+      C.state.tabAccess = (value && value.adminTabAccess) || {};
+      refresh();
+    }));
+    settingsWatchOff.push(store.db.watch('/ontalk/settings', () => refresh()));
+  }
+  function stopPermissionWatch() {
+    settingsWatchOff.forEach((off) => { try { off(); } catch (e) {} });
+    settingsWatchOff = [];
   }
 
   /* ══ tabs ════════════════════════════════════════════════════════════ */

@@ -41,6 +41,7 @@
 | 2026-12-12 16:40 · 관리자 전용 승인↔거절↔대기 상태 전환 전 (`e4d425b`) | `backups/20261212-1640-pre-admin-status-flip/` (작업 사본 · `.gitignore`) + git 태그 **`pre-admin-status-flip-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1640-pre-admin-status-flip/` (비공개, 커밋 `57cfff0`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-12 17:10 · Render 시간표 API 학교 잠금 전 (`6706f3a`) | `backups/20261212-1710-pre-server-school-lock/` (작업 사본 · `.gitignore`) + git 태그 **`pre-server-school-lock-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1710-pre-server-school-lock/` (비공개, 커밋 `730c7ad`) | `server/`, `render.yaml`, `database.rules.json` (+ 사이트 파일 전체) |
 | 2026-12-12 19:00 · pycomcigan 1.5 호환 수정 전 (`996cff6`) | `backups/20261212-1900-pre-pycomcigan-compat/` (작업 사본 · `.gitignore`) + git 태그 **`pre-pycomcigan-compat-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1900-pre-pycomcigan-compat/` (비공개, 커밋 `f7b5368`) | `server/` |
+| 2026-12-12 21:50 · ON톡·전학년 채팅 규칙 완화 전 (`a636e0f`) | `backups/20261212-2150-pre-chat-rules-loosen/` (작업 사본 · `.gitignore`) + git 태그 **`pre-chat-rules-loosen-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-2150-pre-chat-rules-loosen/` (비공개, 커밋 `d64ef84`) | `database.rules.json`, `index.html`, `js/`, `admin/`, `css/` |
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
 사이트로 배포되지 않는 보관용입니다.

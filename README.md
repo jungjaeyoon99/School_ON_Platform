@@ -37,6 +37,7 @@
 
 | 2026-12-12 12:45 · admin 전권·탭 접근 관리·admin 자동 승인 추가 전 (`f777d89`) | `backups/20261212-1245-pre-admin-tab-access/` (작업 사본 · `.gitignore`) + git 태그 **`pre-admin-tab-access-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1245-pre-admin-tab-access/` (비공개, 커밋 `9e661dc`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-12 14:15 · 기본값 전체 OFF·권한 세분화·admin 강제 접근 전 (`ab190da`) | `backups/20261212-1415-pre-default-off-itemize/` (작업 사본 · `.gitignore`) + git 태그 **`pre-default-off-itemize-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1415-pre-default-off-itemize/` (비공개, 커밋 `e22ccc7`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 16:50 · 자동 승인·대기 조회·배지 수정 전 (`ac7c318`) | `backups/20261212-1650-pre-autoapprove-pending-fix/` (작업 사본 · `.gitignore`) + git 태그 **`pre-autoapprove-pending-fix-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1650-pre-autoapprove-pending-fix/` | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
 사이트로 배포되지 않는 보관용입니다.
@@ -190,7 +191,8 @@
 
 - **admin 은 가입 즉시 스스로 승인**: `roles/{uid}` 가 `admin` 인 계정은 가입할 때와 로그인할 때 모두 `status: "approved"` 로 스스로 승인됩니다(`statusBy`·`approvedBy` = 본인 UID, `statusByRole`·`approvedByRole` = `admin`). 자동 승인이 꺼져 있어도, 관리자가 콘솔에서 역할을 먼저 준 뒤 가입해도 대기 화면에 걸리지 않습니다. 규칙도 `roles/{uid} === 'admin'` 인 본인의 `approved` 생성·전환만 허용하고, 일반 학생의 자기 승인은 그대로 거부합니다.
 - **관리자 권한 관리**: `/settings/adminTabAccess/{키}/{역할}` 하나로 콘솔 탭 접근과 동작 권한을 정합니다(관리자만 쓰기, 직원은 읽기). 접속 중인 화면은 `onValue` 구독으로 즉시 반영되고, 탭/동작을 끄면 규칙도 해당 데이터 쓰기를 거부합니다. 승인·답변·운영 기록·ON톡 승인은 기존 권한 노드를 그대로 읽고 씁니다(출처 하나).
-- **회원가입 승인**: 가입 프로필은 `status: "pending"` 으로만 만들 수 있고, `approved`/`rejected` 로 바꾸는 것은 관리자 또는 권한을 켠 부관리자·학생회만 가능합니다(`/settings/signupApproval/roles/{role}`). 예외는 **자동 승인이 켜져 있을 때의 가입 생성**뿐입니다(`/settings/signupApproval/autoApprove === true` → 처음부터 `approved`, 가입 후 스스로 승인하는 것은 여전히 불가). 승인·거절은 `/moderation` 감사 기록에 남고, 전원 승인은 `/settings/signupApproval/lastBulkApprove`에 마지막 배치가 기록됩니다. 승인 전 계정은 규칙에서도 채팅·공지·스케줄·정보·릴스·건의 쓰기가 거부됩니다.
+- **회원가입 승인**: 가입 프로필은 `status: "pending"` 으로만 만들 수 있고, `approved`/`rejected` 로 바꾸는 것은 관리자 또는 권한을 켠 부관리자·학생회만 가능합니다(`/settings/signupApproval/roles/{role}`). 예외는 **자동 승인이 켜져 있을 때**뿐입니다 — ① 가입 생성부터 `approved`(`/settings/signupApproval/autoApprove === true`) ② 가입 중 경합·규칙 게시 전 가입으로 `pending` 이 남았으면 **로그인할 때 본인이 한 번 스스로 승인**(pending → approved, `approvedByRole: "auto"`, `autoApproved: true`). 거절된 계정은 자가 승인되지 않고, 남의 승인은 그대로 거부됩니다.
+- **승인 대기 목록은 `/users` 기준**: admin 은 `/users` 의 `status: "pending"` 전체를 봅니다 — **학번을 아직 등록하지 못한 계정도 포함**됩니다(예전에는 빠져서 "대기 계정이 조회되지 않는다"로 보였습니다). 사이드바의 숫자 배지와 「회원가입 승인」 목록은 **같은 목록**(`pendingList`)을 쓰고, 승인·거절로 `/users` 에서 대기 상태가 사라지면 `/signupPending` 의 유령 행(이미 승인·거절됐거나 지워진 계정)을 admin 이 자동으로 지워 배지가 남지 않습니다. 목록이 비어 있어도 **계정 찾기(학번 5자리 또는 UID)** 로 바로 승인·거절할 수 있고, 「계정 조회」 표에는 **가입 상태** 열과 승인 버튼이 있습니다.
 - **계층 보호(admin > subadmin > studentcouncil > user)**: 낮은 역할은 **자기보다 높은(또는 같은) 역할의 계정·내용·활동**을 바꿀 수 없습니다. `/users/{uid}`·`/studentIds`·`/studentIdRequests` 쓰기는 대상의 실제 역할을 보고, 이용 제한(`timeoutUntil`)·차단(`/bans`)·탭 제한(`blocks`)도 같은 기준입니다. 관리자가 만든 ON톡 방은 `subadmin`이 중지·타임아웃·거절할 수 없고, 관리자의 감사 기록(`/moderation`)은 부관리자에게 **읽기 자체가 거부**됩니다. 화면에서도 잠금 표시로 먼저 막습니다(방어 이중화).
 - **건의함 답변**: 답변은 `reply: {text, byUid, byRole, byName, at}`로 저장되고 `status`가 `answered`가 됩니다. `byUid`는 지금 로그인한 사람, `byRole`은 그 사람의 실제 역할과 같아야 하며(위장 거부), `at`은 `now - 5분 ~ now + 1분` 안이어야 합니다. 답변 권한은 `/settings/suggestionReply/roles/{subadmin|studentcouncil}`(관리자만 쓰기)로 정해지고, 상위 역할이 쓴 답변은 낮은 역할이 덮어쓸 수 없습니다.
 - **운영 기록 열람 범위**: `/moderation`은 **관리자 전용**입니다. 규칙은 목록을 필터링할 수 없으므로, 관리자가 아닌 사람의 기록은 같은 모양으로 `/moderationStaff`에 한 번 더 남기고, 부관리자는 토글(`/settings/moderationView/subadmin`)이 켜졌을 때 **`/moderationStaff`만** 읽습니다 — 관리자 기록이 있는 노드 자체를 읽을 수 없어 구조적으로 보이지 않습니다. (기존에 `/moderation`에 쌓인 부관리자·학생회 기록은 관리자 전용 노드에 남아 있고, 사본은 이 변경 이후 기록부터 쌓입니다)
@@ -315,12 +317,12 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
   - `/users` 목록과 `/roles` 목록은 **admin 만** 읽습니다(각자는 `/roles/{uid}` 로 자기 역할만). 부관리자·학생회는 필요한 계정만 단건으로 읽고, admin 프로필 읽기가 거부되므로 관리자 행은 화면에서 감춥니다.
 - **가입 대기 명단 `/signupPending/{uid}`**: 부관리자·학생회가 승인 화면에서 보는 최소 정보(이름·학번·이메일·가입시각·상태). 가입 시 본인이 `pending` 으로 만들고, 승인/거절하면 지웁니다. 읽기는 승인 권한+승인 탭이 켜진 역할과 admin 만입니다.
 - **admin 계정 제한 금지**: `bans/uid/{admin}`·`timeoutUntil`·`blocks`·`blockedTabs`·`ontalk/restrictions/uids/{admin}` 은 **admin 자신을 포함해 누구도** 만들 수 없고, admin 프로필은 삭제할 수 없습니다(해제·0으로 초기화는 허용). admin 계정을 `rejected` 로 바꾸는 것도 거부됩니다
-- **admin 가입 자기 승인**: 프로필 생성·상태 전환에서 `status: "approved"` 는 `roles/{uid} === 'admin'` 인 본인에게만 추가 허용(자동 승인 여부와 무관). 일반 학생은 `autoApprove === true` 일 때만 생성 시 승인됩니다
+- **admin 가입 자기 승인**: 프로필 생성·상태 전환에서 `status: "approved"` 는 `roles/{uid} === 'admin'` 인 본인에게만 추가 허용(자동 승인 여부와 무관). 일반 학생은 `autoApprove === true` 일 때만 생성 시 승인되고, **이미 `pending` 인 본인 계정도 `autoApprove === true` 이면 한 번 `approved` 로 올릴 수 있습니다**(`data.val() === 'pending'` → `approved`). `rejected` 에서는 올릴 수 없고, `approvedBy` 는 본인 UID 로 고정됩니다(남의 이름으로 승인 불가)
 - **학생 프로필 삭제 금지**: `/users/{uid}` 통째 삭제는 admin 만, admin 프로필은 불가. 학생이 자기 `blocks` 노드를 지워 제한을 푸는 우회도 막았습니다(`blocks`·`blockedTabs` validate)
 - **학번 선점 금지**: 이미 학번이 있는 학생은 다른 빈 학번을 추가로 차지할 수 없습니다(본인 학번 재등록만 허용)
 - `roles`는 **클라이언트에서 쓸 수 없음**(관리자 포함). Firebase Console에서만 변경 — 앱은 읽기만 합니다
 - `studentIds`는 **비어 있을 때 본인 UID로만** 1회 등록(중복 방지), 해제·재할당은 관리자·부관리자·학생회. 값은 UID 모양(영숫자·`_`·`-` 6~64자)만, 단건 읽기도 **로그인 사용자만**(비로그인 중복 조회 차단)
-- **회원가입 승인**: 프로필 생성은 `status: "pending"` 필수(승인된 상태로 만들거나 `status`를 빼고 만들 수 없음) — 단, **자동 승인이 켜져 있으면**(`/settings/signupApproval/autoApprove === true`) 가입 생성만 `approved` 허용. `approved`/`rejected` 전환은 관리자 또는 **승인 권한과 승인 탭을 함께 켠** 부관리자·학생회만, 본인은 불가(자동 승인이 켜져 있어도 가입 후 자기 승인은 거부). 승인 전 계정은 채팅·공지·스케줄·정보·릴스·건의 **쓰기가 거부**(읽기는 그대로). `/users` 목록 읽기는 **admin 만**, `/settings/signupApproval` 쓰기(`autoApprove`·`lastBulkApprove` 포함)는 관리자만.
+- **회원가입 승인**: 프로필 생성은 `status: "pending"` 필수(승인된 상태로 만들거나 `status`를 빼고 만들 수 없음) — 단, **자동 승인이 켜져 있으면**(`/settings/signupApproval/autoApprove === true`) 가입 생성만 `approved` 허용. 같은 이유로 대기로 남은 본인 계정의 **pending → approved 자가 복구**도 `autoApprove === true` 일 때만 허용(거절 계정은 불가). `approved`/`rejected` 전환은 관리자 또는 **승인 권한과 승인 탭을 함께 켠** 부관리자·학생회만, 남의 계정은 불가. 승인 전 계정은 채팅·공지·스케줄·정보·릴스·건의 **쓰기가 거부**(읽기는 그대로). `/users` 목록 읽기는 **admin 만**, `/settings/signupApproval` 쓰기(`autoApprove`·`lastBulkApprove` 포함)는 관리자만. `/signupPending/{uid}` 는 본인이 `pending` 으로 만들고, 승인·거절된 뒤에는 본인도 자기 행을 지울 수 있습니다(유령 행 방지).
 - **부분 갱신**: `users/$uid` 검증은 프로필 생성일 때만 `name`을 요구하고, 기존 계정의 `status`만 바꾸는 부분 갱신(여러 명을 한 번에 쓰는 multi-path `update()` 포함)은 그대로 통과합니다.
 - **모양 검증(validate)**: 글·프로필·설정 등 모든 노드에 **허용 필드 목록**을 두고, 타입·길이·범위·열거값을 확인합니다. 작성자(`authorUid`·`uid`·`fromUid`·`by`)·`createdAt`·`authorRole`은 한 번 쓰이면 바꿀 수 없고, 모르는 필드는 **새로 추가할 수만 없고**(기존에 있던 값은 그대로 둠) 새로 만드는 글·기록은 필수 항목이 빠지면 거부됩니다. 범위 예: 이름 40자·제목 120자·본문 5000자·채팅 500자, `grade` 0~6·`classNum` 0~30·`number` 0~60, 하루 스크린타임 0~1440분.
 - `studentIds/{학번}` 단건 읽기는 가입 전 중복 확인을 위해 허용하지만, 목록은 로그인 사용자만
@@ -346,7 +348,7 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 - **모르는 설정 키 차단**: `/settings` 아래에 규칙에 없는 키를 새로 만드는 쓰기는 거부됩니다(기존 값 유지·삭제는 허용).
 - **ON톡**: `/ontalk` 는 루트에서 읽기/쓰기 모두 거부이고, 방은 **개설(`!data.exists()`)** 과 **자식 경로별 쓰기**로만 나뉩니다 — 방 전체를 덮어쓰는 쓰기는 만들 수 없습니다. `state`·`approval`·`timeout`·`counts` 는 **객체 단위**로만 써서 사유·시각·승인자·카운터를 함께 검증하고, 상태 전이는 위 표의 경로만 허용합니다. 방 이름 40자·메시지 500자·사유 200자, `invites` 총원은 개설 시 2~20, `counts.accepted` 는 **초대받은 본인만 +1**(초대가 `pending` 일 때 한 번), 방을 열려면 `approval` 과 `accepted === invites` 가 모두 필요합니다. 메시지는 `active` 방의 참여자만, `now` 로 **채팅 가능 시간·방 타임아웃**을 확인해 거부하며, UID 이용 제한도 규칙에서 막습니다. 학생은 자기가 속한(또는 초대받은) 방과 그 메시지만 읽고, `/ontalk/restrictions` 목록은 관리자만 읽습니다(본인 제한 1건은 본인이 읽음).
 
-> 규칙은 식 평가기로 **997개 검사**(정적 검사 14 + 읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인 + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 신원·역할 위장 차단 + 역할 경계 + **admin 전권·admin 설정/역할/학번 보호·접근 로그/변경 기록·기본값 전수 OFF·admin 강제 접근·가입 대기 명단** + 비관리자 전면 잠금(역할별·비로그인)**)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 345건 재생**을 확인했고,
+> 규칙은 식 평가기로 **1007개 검사**(정적 검사 14 + 읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인(생성·자가 복구) + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 신원·역할 위장 차단 + 역할 경계 + **admin 전권·admin 설정/역할/학번 보호·접근 로그/변경 기록·기본값 전수 OFF·admin 강제 접근·가입 대기 명단** + 비관리자 전면 잠금(역할별·비로그인)**)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 395건 재생**을 확인했고,
 > 화면은 jsdom 하네스로 **386개** 동작을 확인했습니다.
 > 다만 이 저장소의 `database.rules.json`은 **변경할 때마다 Firebase Console에 다시 게시해야** 합니다.
 > 콘솔 → Realtime Database → 규칙에 붙여넣고 **게시**해야 가입 승인·쓰기 제한이 실제로 동작합니다.
@@ -355,7 +357,7 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 > 규칙 파일을 다시 만들 때는 **`build_rules.py` → `ontalk_rules.py` → `harden_rules.py`** 순서로 실행합니다
 > (모두 `scratch/soptest/`). 마지막 `harden_rules.py` 가 기본값 OFF·권한 세분화·admin 보호·하드 삭제 금지·시각 창·신원/역할 고정을 다시 입힙니다.
 > 게시 전에는 **`python3 scratch/soptest/rules_test.py`** (안에서 `rules_lint.py` 정적 검사까지 실행) 와
-> **`node scratch/soptest/run.js`** (화면 386개 + 클라이언트 쓰기 기록) 를 통과하는지 확인합니다.
+> **`node scratch/soptest/run.js`** (화면 411개 + 클라이언트 쓰기 기록) 를 통과하는지 확인합니다.
 > `rules_lint.py` 는 `node` 없이도 `python3 scratch/soptest/rules_lint.py` 로 단독 실행됩니다.
 
 ---
@@ -369,7 +371,9 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 | 시간표가 안 나옴 | `server/` 배포 여부와 `SOP_ENDPOINTS.timetableApiUrl` |
 | 관리자 콘솔 접근 불가 | Firebase Console에서 `roles/{UID} = "admin"` 값이 있는지 (대소문자 포함) |
 | 학번 변경이 반영 안 됨 | 관리자 콘솔 → 학번 관리에서 **승인**했는지 |
-| 가입했는데 "승인을 기다리는 중"만 보임 | 관리자 콘솔 → **회원가입 승인**에서 승인 (정상 동작) |
+| 가입했는데 "승인을 기다리는 중"만 보임 | 관리자 콘솔 → **회원가입 승인**에서 승인 (정상 동작). 자동 승인이 켜져 있으면 다음 로그인 때 자동으로 풀립니다 |
+| 대기 중인데 「회원가입 승인」 옆 숫자가 남음 | 최신 `database.rules.json`·`js/*` 가 배포·게시되었는지. 배지와 목록은 같은 목록을 쓰고, 유령 `/signupPending` 행은 admin 이 승인 탭을 열 때 자동 정리됩니다 |
+| 로그인 화면에 "보안 규칙이 게시되지 않았습니다" | **로그인 후** 실제 데이터 읽기가 거부될 때만 뜨는 경고입니다(2026-12-12 이전에는 로그인 전에도 항상 떴음). 그래도 보이면 Console → 규칙을 최신본으로 **게시** |
 | 승인 탭이 안 보임 | 최신 `database.rules.json`을 **게시**했는지, 관리자 콘솔 → **승인 권한 관리**에서 그 역할이 켜져 있는지 |
 | 전체 승인 버튼이 안 보임 | **관리자에게만** 보입니다 (부관리자·학생회는 개별 승인·거절만) |
 | 가입하자마자 바로 들어감 | 「회원가입 승인」 탭의 **⚡ 자동 승인**이 켜져 있는지 — 끄면 다시 승인 후 이용 |

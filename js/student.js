@@ -223,8 +223,8 @@
         releaseGate();
         if (autoDowngraded) {
           U.toast(selfAdmin
-            ? '관리자 자동 승인 규칙이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다. 규칙을 게시한 뒤 로그인하면 자동으로 승인됩니다.'
-            : '자동 승인 설정이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다.', 'error');
+            ? '관리자 자동 승인 규칙이 서버에 적용되지 않아 대기로 접수했습니다. 규칙을 게시하면 다음 로그인 때 자동으로 승인됩니다.'
+            : '자동 승인을 서버에 저장하지 못해 대기로 접수했습니다. 자동 승인이 켜져 있으면 다음 로그인 때 자동으로 승인됩니다.', 'error');
         }
       }
     });
@@ -280,14 +280,20 @@
     el.textContent = rulesWarning || '';
   }
 
+  /* 보안 규칙 게시 여부 점검.
+     2026-12-12 수정: 예전에는 로그인 전에 /studentIds/00000 을 읽어 보았는데,
+     규칙이 정상 게시돼 있어도 (auth != null 이라) 거부되므로 **항상**
+     "규칙이 게시되지 않았습니다" 배너가 떴다 — 거짓 경고였다.
+     이제는 로그인한 뒤, 로그인한 사람이 읽을 수 있는 /settings 로 확인한다. */
   async function checkRulesPublished() {
+    if (!S().user) { rulesWarning = ''; renderRulesWarning(); return; }
     try {
-      await store.db.get('/studentIds/00000');
+      await store.db.get('/settings');
       rulesWarning = '';
     } catch (err) {
       if (/permission_denied/i.test(String(err && err.message))) {
-        rulesWarning = '⚠️ Firebase 보안 규칙(database.rules.json)이 아직 게시되지 않았습니다. ' +
-          'Firebase Console → Realtime Database → 규칙에서 게시해야 가입·로그인이 정상 동작합니다.';
+        rulesWarning = '⚠️ Firebase 보안 규칙(database.rules.json)이 아직 게시되지 않았거나 예전 버전입니다. ' +
+          'Firebase Console → Realtime Database → 규칙에서 게시해야 가입·승인이 정상 동작합니다.';
       }
     }
     renderRulesWarning();
@@ -356,9 +362,18 @@
         S().profile = signupWait.profile;
       }
       signupWait = null;
+      checkRulesPublished();
 
       // roles/{uid} 가 admin 이면 대기 화면을 거치지 않고 바로 승인 상태로 보정한다.
       if (S().role === 'admin') { try { await C.ensureAdminApproval(user.uid); } catch (e) { console.warn(e); } }
+      // ⚡ 자동 승인이 켜져 있으면, 대기로 남은 본인 계정을 한 번 스스로 승인한다.
+      else {
+        try {
+          if (await C.ensureAutoApproval(user.uid)) {
+            U.toast('자동 승인 설정에 따라 바로 승인되었습니다.', 'ok');
+          }
+        } catch (e) { console.warn('auto approval failed', e); }
+      }
 
       // 회원가입 승인: 승인 대기/거절 계정은 앱을 열지 않고 대기 화면을 보여 준다.
       // (status 가 없는 기존 계정은 C.myStatus() 가 'approved' 로 본다)
@@ -1082,14 +1097,19 @@
             if (!title) { err.textContent = '제목을 입력해 주세요.'; return false; }
             if (!date) { err.textContent = '날짜를 선택해 주세요.'; return false; }
             try {
-              await store.db.push('/schedules/' + info.classKey, {
+              /* 비어 있는 선택 항목은 아예 쓰지 않는다 — 규칙이 빈 문자열을 거부하는 칸이 있다. */
+              const rec = {
                 title, date,
-                time: box.querySelector('#scTime').value.trim(),
-                place: box.querySelector('#scPlace').value.trim(),
-                body: box.querySelector('#scBody').value.trim(),
                 authorUid: S().user.uid, authorName: S().profile.name || '학생', authorRole: S().role,
                 createdAt: Date.now(), deleted: false,
-              });
+              };
+              const timeV = box.querySelector('#scTime').value.trim();
+              const placeV = box.querySelector('#scPlace').value.trim();
+              const bodyV = box.querySelector('#scBody').value.trim();
+              if (timeV) rec.time = timeV;
+              if (placeV) rec.place = placeV;
+              if (bodyV) rec.body = bodyV;
+              await store.db.push('/schedules/' + info.classKey, rec);
               close();
               U.toast('일정을 추가했습니다.', 'ok');
               renderSchedule();

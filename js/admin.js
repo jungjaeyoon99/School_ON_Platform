@@ -15,7 +15,11 @@
   let allUsers = {};
   let allRoles = {};
   let usersLoadError = false;
+  let usersLoadMessage = '';
   let pendingQueueCount = 0;
+  /* 승인 대기 목록 — 사이드바 숫자 배지와 「회원가입 승인」 화면이 **같은 목록**을 쓴다
+     (2026-12-12: 배지는 1인데 목록은 비어 보이는 불일치 수정). */
+  let pendingList = [];
 
   const SECTIONS = [
     { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
@@ -194,21 +198,34 @@
   async function refreshUsers() {
     allUsers = {};
     allRoles = {};
+    usersLoadError = false;
+    usersLoadMessage = '';
     Object.keys(profileCache).forEach((k) => delete profileCache[k]);
     Object.keys(profileDenied).forEach((k) => delete profileDenied[k]);
     if (!C.isAdmin()) {
       /* 부관리자·학생회에게 /users·/roles 목록은 닫혀 있다. 필요한 행만 그때 그때 읽는다. */
-      usersLoadError = false;
-      pendingQueueCount = 0;
-      try { pendingQueueCount = (await C.loadSignupQueue()).length; } catch (e) { pendingQueueCount = 0; }
+      try { pendingList = await C.loadSignupQueue(); } catch (e) { pendingList = []; }
+      pendingQueueCount = pendingList.length;
       return;
     }
+    /* 2026-12-12 — /users 와 /roles 를 따로 읽는다. /roles 읽기가 실패해도
+       계정 목록(대기 계정 포함)은 그대로 보여야 한다. */
     try {
       allUsers = (await store.db.get('/users')) || {};
-      allRoles = (await store.db.get('/roles')) || {};
-      pendingQueueCount = C.pendingUsers(allUsers).length;
       usersLoadError = false;
-    } catch (e) { allUsers = {}; allRoles = {}; usersLoadError = true; }
+    } catch (e) {
+      allUsers = {};
+      usersLoadError = true;
+      usersLoadMessage = SOP.friendlyError(e);
+    }
+    try {
+      allRoles = (await store.db.get('/roles')) || {};
+    } catch (e) {
+      allRoles = {};
+    }
+    try { pendingList = await C.loadSignupQueue(); }
+    catch (e) { pendingList = C.pendingUsers(allUsers); }
+    pendingQueueCount = pendingList.length;
   }
 
   /* 관리자 탭 접근 실시간 반영 — 관리자가 토글하면 접속 중인 화면의 사이드바가
@@ -563,10 +580,13 @@
   function approvalRow(u, actionable) {
     const info = U.parseStudentId(u.studentId);
     const auto = u.autoApproved === true || u.approvedByRole === 'auto';
-    return `<div class="row-item" style="flex-wrap:wrap">
+    const sidLine = info ? U.esc(info.fullLabel)
+      : (u.studentId ? `<span class="mono">${U.esc(String(u.studentId))}</span>`
+                     : '<span class="badge badge-danger">학번 미등록</span>');
+    return `<div class="row-item" style="flex-wrap:wrap" data-approval-row="${U.escAttr(u.uid)}">
       <div class="grow">
         <div style="font-weight:750;font-size:13.8px">${U.esc(u.name || '이름없음')} ${statusBadge(u.status)}${auto ? ' <span class="badge">자동</span>' : ''}</div>
-        <div class="sub">${U.esc(info ? info.fullLabel : '학번 미등록')}${u.email ? ' · ' + U.esc(u.email) : ''}</div>
+        <div class="sub">${sidLine}${u.email ? ' · ' + U.esc(u.email) : ''}</div>
         <div class="sub">${U.esc(U.fmtDateTime(u.createdAt))} 가입</div>
         <div class="sub mono" style="font-size:11px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           uid: ${U.esc(u.uid)}
@@ -580,10 +600,59 @@
     </div>`;
   }
 
+  /* 승인·거절 버튼 연결 — 승인 탭 목록과 「계정 찾기」 결과, 계정 조회 표에 같이 쓴다.
+     after: 동작 뒤 다시 그릴 화면 (기본: 승인 탭). */
+  function bindApprovalActions(scope, host, lookup, after) {
+    const refreshView = after || (async () => { await refreshUsers(); buildNav(); renderApprovals(host); });
+    const findUser = (uid) => (lookup && lookup.find((x) => x.uid === uid))
+      || (host.__pending || []).find((x) => x.uid === uid) || allUsers[uid] || {};
+    $$('[data-approve]', scope).forEach((btn) => {
+      btn.onclick = async () => {
+        const uid = btn.dataset.approve;
+        const u = findUser(uid);
+        btn.disabled = true;
+        try {
+          await C.setSignupStatus(uid, 'approved');
+          U.toast(`${u.name || '학생'} 계정을 승인했습니다.`, 'ok');
+          await refreshView();
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-reject]', scope).forEach((btn) => {
+      btn.onclick = () => {
+        const uid = btn.dataset.reject;
+        const u = findUser(uid);
+        U.modal({
+          title: `가입 거절 · ${u.name || '학생'}`,
+          body: `<p class="muted small" style="margin-bottom:12px">거절된 계정은 앱에 들어갈 수 없고, 로그인하면 거절 안내가 보입니다. (다시 승인할 수도 있습니다)</p>
+            <div class="form-grid">
+              <div class="field"><label>사유 (선택, 학생에게 보입니다)</label><input class="input" id="rjReason" maxlength="80" placeholder="예: 학번이 확인되지 않음" /></div>
+              <p class="form-error" id="rjErr"></p>
+            </div>`,
+          actions: [
+            { label: '취소', className: 'btn-ghost' },
+            {
+              label: '거절', className: 'btn-primary', close: false,
+              onClick: async (box, close) => {
+                const reason = box.querySelector('#rjReason').value.trim();
+                try {
+                  await C.setSignupStatus(uid, 'rejected', reason ? { rejectReason: reason } : {});
+                  close();
+                  U.toast('가입을 거절했습니다.', 'ok');
+                  await refreshView();
+                } catch (e) { box.querySelector('#rjErr').textContent = SOP.friendlyError(e); return false; }
+              },
+            },
+          ],
+        });
+      };
+    });
+  }
+
   async function renderApprovals(host) {
     if (!C.canApproveSignups()) { host.innerHTML = empty('🔐', '회원가입 승인 권한이 없습니다.'); return; }
     await refreshUsers();
-    const pending = await C.loadSignupQueue();
+    const pending = pendingList;
     const everyone = C.isAdmin() ? Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) })) : [];
     const decided = everyone
       .filter((u) => u.status === 'rejected' || (u.status === 'approved' && (u.statusBy || u.approvedBy)))
@@ -605,7 +674,17 @@
         ${stat('거절됨', String(rejectedCount), '가입 거절', rejectedCount ? 'lav' : '')}
       </div>
       ${isAdmin ? autoApproveCardHtml(autoOn, (C.settings().signupApproval || {}).lastBulkApprove) : ''}
-      ${usersLoadError ? '<div class="admin-card"><p class="hint">⚠️ 계정 목록을 불러오지 못했습니다. Firebase Console → Realtime Database → 규칙에 최신본 <code>database.rules.json</code>이 <strong>게시</strong>되었는지 확인해 주세요. (권한 토글이 켜진 부관리자·학생회도 목록을 읽으려면 최신 규칙이 필요합니다)</p></div>' : ''}
+      ${usersLoadError ? `<div class="admin-card" id="usersLoadErrorCard"><p class="hint">⚠️ 계정 목록(<code>/users</code>)을 불러오지 못했습니다.${usersLoadMessage ? ' — ' + U.esc(usersLoadMessage) : ''}<br/>아래 <strong>계정 찾기</strong>로 학번·UID를 넣으면 바로 승인할 수 있고, 「다시 불러오기」로 다시 읽을 수 있습니다.</p></div>` : ''}
+      <div class="admin-card">
+        <h3>계정 찾기 <span class="badge">학번 · UID</span></h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input class="input" id="apvLookup" placeholder="학번 5자리 (예: 10224) 또는 UID" style="max-width:280px" />
+          <button class="btn btn-primary" type="button" id="apvLookupBtn">찾기</button>
+          <button class="btn btn-ghost" type="button" data-retry-users>다시 불러오기</button>
+        </div>
+        <p class="hint" style="margin-top:6px">대기 목록에 보이지 않는 계정도 학번·UID로 찾아 바로 승인·거절할 수 있습니다.</p>
+        <div id="apvLookupResult" style="margin-top:10px"></div>
+      </div>
       <div class="admin-card">
         <h3>승인 대기 <span class="badge badge-accent">${pending.length}</span></h3>
         <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
@@ -613,7 +692,7 @@
           <span class="muted" id="bulkStatus" style="font-size:12.3px">${bulkSummaryText(bulkReport)}</span>
         </div>
         ${isAdmin ? bulkReportHtml(bulkReport) : ''}
-        <div class="list" style="gap:8px">
+        <div class="list" style="gap:8px" id="apvPendingList">
           ${pending.length ? pending.map((u) => approvalRow(u, true)).join('') : empty('✅', '대기 중인 가입 신청이 없습니다.')}
         </div>
         <p class="hint" style="margin-top:12px">${U.esc(myHint)}${isAdmin ? ' 전체 승인은 관리자만 쓸 수 있습니다.' : ''}</p>
@@ -631,6 +710,61 @@
         U.toast(ok ? 'UID를 복사했습니다.' : '복사하지 못했습니다. 길게 눌러 선택해 주세요.', ok ? 'ok' : undefined);
       };
     });
+
+    /* 승인·거절 버튼 — 목록과 찾기 결과를 함께 처리한다. */
+    host.__pending = pending;
+    bindApprovalActions(host, host, null);
+
+    /* 다시 불러오기 — 목록이 비었거나 읽기 실패 안내가 똈을 때 */
+    $$('[data-retry-users]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = '불러오는 중…';
+        try { await refreshUsers(); await C.loadSettings(); buildNav(); } catch (e) { /* 아래 재그리기에서 안내 */ }
+        await renderApprovals(host);
+      };
+    });
+
+    /* 계정 찾기 — 학번 5자리 또는 UID 로 계정을 콕 집어 승인·거절. */
+    const lookupInput = $('#apvLookup', host);
+    const lookupBtn = $('#apvLookupBtn', host);
+    const lookupRun = async () => {
+      const box = $('#apvLookupResult', host);
+      const raw = (lookupInput && lookupInput.value || '').trim();
+      if (!box) return;
+      if (!raw) { box.innerHTML = '<p class="hint">학번 5자리 또는 UID를 입력해 주세요.</p>'; return; }
+      box.innerHTML = '<p class="hint">찾는 중…</p>';
+      let uid = null;
+      let readErr = '';
+      try {
+        if (/^\d{5}$/.test(raw)) uid = await store.db.get('/studentIds/' + raw);
+        else uid = raw;
+      } catch (e) { readErr = SOP.friendlyError(e); }
+      if (!uid) {
+        box.innerHTML = `<p class="hint">${readErr ? '⚠️ ' + U.esc(readErr) : `학번 <b class="mono">${U.esc(raw)}</b> 로 등록된 계정을 찾지 못했습니다.`}</p>`;
+        return;
+      }
+      let profile = null;
+      try { profile = await store.db.get('/users/' + uid); }
+      catch (e) { readErr = SOP.friendlyError(e); }
+      if (!profile) {
+        box.innerHTML = `<p class="hint">UID <b class="mono">${U.esc(uid)}</b> 의 계정 정보를 읽지 못했습니다.${readErr ? ' (' + U.esc(readErr) + ')' : ' (아직 프로필이 없을 수 있습니다)'}</p>`;
+        return;
+      }
+      const row = Object.assign({}, profile, { uid, status: profile.status || 'approved' });
+      const actionable = row.status === 'approved' ? false : true;
+      box.innerHTML = `<div class="list" style="gap:8px">${approvalRow(row, actionable)}</div>`
+        + (row.status === 'approved' ? '<p class="hint">이미 승인된 계정입니다.</p>' : '');
+      bindApprovalActions(box, host, [row]);
+      $$('[data-copy-uid]', box).forEach((btn) => {
+        btn.onclick = async () => { await U.copyText(btn.dataset.copyUid); U.toast('UID를 복사했습니다.', 'ok'); };
+      });
+    };
+    if (lookupBtn) lookupBtn.onclick = lookupRun;
+    if (lookupInput) lookupInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lookupRun(); } });
+
+    /* 유령 행 정리 등으로 대기 수가 바뀌었으면 사이드바 배지도 즉시 맞춘다. */
+    buildNav();
 
     const bulkBtn = $('[data-bulk-approve]', host);
     if (bulkBtn) {
@@ -668,52 +802,6 @@
       };
     }
 
-    $$('[data-approve]', host).forEach((btn) => {
-      btn.onclick = async () => {
-        const uid = btn.dataset.approve;
-        const u = pending.find((x) => x.uid === uid) || allUsers[uid] || {};
-        btn.disabled = true;
-        try {
-          await C.setSignupStatus(uid, 'approved');
-          U.toast(`${u.name || '학생'} 계정을 승인했습니다.`, 'ok');
-          await refreshUsers();
-          buildNav();
-          renderApprovals(host);
-        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
-      };
-    });
-
-    $$('[data-reject]', host).forEach((btn) => {
-      btn.onclick = () => {
-        const uid = btn.dataset.reject;
-        const u = pending.find((x) => x.uid === uid) || allUsers[uid] || {};
-        U.modal({
-          title: `가입 거절 · ${u.name || '학생'}`,
-          body: `<p class="muted small" style="margin-bottom:12px">거절된 계정은 앱에 들어갈 수 없고, 로그인하면 거절 안내가 보입니다. (다시 승인할 수도 있습니다)</p>
-            <div class="form-grid">
-              <div class="field"><label>사유 (선택, 학생에게 보입니다)</label><input class="input" id="rjReason" maxlength="80" placeholder="예: 학번이 확인되지 않음" /></div>
-              <p class="form-error" id="rjErr"></p>
-            </div>`,
-          actions: [
-            { label: '취소', className: 'btn-ghost' },
-            {
-              label: '거절', className: 'btn-primary', close: false,
-              onClick: async (box, close) => {
-                const reason = box.querySelector('#rjReason').value.trim();
-                try {
-                  await C.setSignupStatus(uid, 'rejected', reason ? { rejectReason: reason } : {});
-                  close();
-                  U.toast('가입을 거절했습니다.', 'ok');
-                  await refreshUsers();
-                  buildNav();
-                  renderApprovals(host);
-                } catch (e) { box.querySelector('#rjErr').textContent = SOP.friendlyError(e); return false; }
-              },
-            },
-          ],
-        });
-      };
-    });
   }
 
   /* ══ approval permissions (admin only) ══════════════════════════════ */
@@ -2746,12 +2834,20 @@
     await refreshUsers();
     const users = Object.keys(allUsers).map((uid) => ({ uid, ...allUsers[uid] }));
     const grades = Array.from(new Set(users.map((u) => u.grade).filter((g) => g))).sort();
+    const pendingCount = C.pendingUsers(allUsers).length;
     host.innerHTML = panelHead('계정 조회', '계정을 학년·반으로 조회합니다. 역할(roles)은 읽기 전용이며 Firebase Console에서만 변경할 수 있습니다.') + `
+      ${usersLoadError ? `<div class="admin-card"><p class="hint">⚠️ 계정 목록을 불러오지 못했습니다.${usersLoadMessage ? ' — ' + U.esc(usersLoadMessage) : ''}</p></div>` : ''}
       <div class="admin-card">
         <div class="row" style="gap:8px;flex-wrap:wrap">
           <select class="select" id="accGrade" style="max-width:130px"><option value="">전체 학년</option>${grades.map((g) => `<option value="${g}">${g}학년</option>`).join('')}</select>
           <input class="input" id="accClass" placeholder="반 (예: 2)" style="max-width:130px" inputmode="numeric" />
           <input class="input" id="accSearch" placeholder="이름 또는 학번" style="max-width:220px" />
+          <select class="select" id="accStatus" style="max-width:150px">
+            <option value="">모든 가입 상태</option>
+            <option value="pending">승인 대기${pendingCount ? ` (${pendingCount})` : ''}</option>
+            <option value="rejected">거절</option>
+            <option value="approved">승인</option>
+          </select>
           <button class="btn btn-primary" type="button" id="accApply">적용</button>
           <span class="muted small" id="accCount"></span>
         </div>
@@ -2762,27 +2858,39 @@
       const g = $('#accGrade').value;
       const c = $('#accClass').value.trim();
       const q = $('#accSearch').value.trim().toLowerCase();
+      const st = $('#accStatus').value;
       const filtered = users.filter((u) => {
         if (g && String(u.grade) !== String(g)) return false;
         if (c && String(u.classNum) !== String(c)) return false;
-        if (q && !(`${u.name || ''}`.toLowerCase().includes(q) || String(u.studentId || '').includes(q))) return false;
+        if (q && !(`${u.name || ''}`.toLowerCase().includes(q) || String(u.studentId || '').includes(q) || String(u.uid).includes(q))) return false;
+        if (st && C.profileStatus(u) !== st) return false;
         return true;
       }).sort((a, b) => String(a.grade).localeCompare(String(b.grade)) || String(a.classNum).localeCompare(String(b.classNum)) || String(a.number).localeCompare(String(b.number)));
       $('#accCount').textContent = `${filtered.length}명`;
+      const canAct = C.canApproveSignups() && S().role === 'admin';
       $('#accTable').innerHTML = table(
-        ['이름', '학번', '역할', '상태'],
+        ['이름', '학번', '역할', '가입 상태', '이용 상태', ''],
         filtered.slice(0, 200).map((u) => {
           const role = roleOf(u.uid);
+          const status = C.profileStatus(u);
+          const act = canAct && status !== 'approved'
+            ? `<button class="btn btn-sm btn-primary" type="button" data-approve="${U.escAttr(u.uid)}">승인</button>`
+              + (status === 'pending' ? ` <button class="btn btn-sm btn-ghost" type="button" data-reject="${U.escAttr(u.uid)}">거절</button>` : '')
+            : (status === 'approved' && canAct ? '<span class="badge badge-green">승인됨</span>' : '');
           return `<tr>
             <td>${U.esc(u.name || '—')}</td>
             <td class="mono">${U.esc(u.studentId || '—')}</td>
             <td>${C.roleBadge(role)}</td>
+            <td>${statusBadge(status)}</td>
             <td>${u.timeoutUntil > Date.now() ? '<span class="badge badge-danger">시간제한</span>' : '<span class="badge badge-green">정상</span>'}</td>
+            <td style="white-space:nowrap">${act}</td>
           </tr>`;
         })
       );
+      bindApprovalActions($('#accTable'), host, null, async () => { await refreshUsers(); buildNav(); await renderAccounts(host); });
     }
     $('#accApply').onclick = draw;
+    $('#accStatus').onchange = draw;
     $('#accSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') draw(); });
     draw();
   }

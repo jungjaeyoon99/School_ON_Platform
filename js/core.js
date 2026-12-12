@@ -75,33 +75,53 @@
   }
 
   /* 승인 대기 명단 — /signupPending (부관리자·학생회도 읽을 수 있는 최소 정보만).
-     admin 은 /users 목록도 읽을 수 있으므로, 예전에 만들어진 대기 계정이 있으면
-     명단에 채워 넣어 준다(다음부터 다른 역할도 볼 수 있게). */
+     admin 은 /users 목록도 읽을 수 있으므로 /users 목록을 기준으로 삼는다.
+     2026-12-12 수정: (1) 학번이 아직 없는 대기 계정도 목록에 넣는다(예전에는 빠져서
+     "대기 계정이 조회되지 않는다"로 보였다) (2) /signupPending 에만 남은 유령 행
+     (이미 승인·거절됐거나 지워진 계정)은 버린다 (3) /users 읽기가 실패해도 명단은 살린다. */
   async function loadSignupQueue() {
     let queue = {};
     try { queue = (await state.store.db.get('/signupPending')) || {}; }
     catch (e) { queue = {}; }
-    const list = Object.keys(queue).map((uid) => ({ uid, ...(queue[uid] || {}) }))
+    const rows = Object.keys(queue).map((uid) => ({ uid, ...(queue[uid] || {}) }))
       .filter((u) => u && (u.status || 'pending') === 'pending')
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     if (state.role === 'admin') {
       try {
         const users = (await state.store.db.get('/users')) || {};
-        const known = {};
-        list.forEach((u) => { known[u.uid] = true; });
-        for (const u of pendingUsers(users)) {
-          if (known[u.uid] || !u.studentId) continue;
+        const pending = pendingUsers(users).map((u) => ({
+          uid: u.uid,
+          name: u.name || '학생',
+          studentId: u.studentId || '',
+          email: u.email || '',
+          createdAt: u.createdAt || 0,
+          status: 'pending',
+          noStudentId: !u.studentId,
+          fromUsers: true,
+        }));
+        /* 다음부터 다른 역할도 볼 수 있게, 학번이 있는 대기 계정은 명단에도 채워 둔다. */
+        pending.forEach((u) => {
+          if (!u.studentId) return;
           const rec = {
-            name: u.name || '학생', studentId: u.studentId, email: u.email || '',
+            name: u.name, studentId: u.studentId, email: u.email || '',
             createdAt: u.createdAt || Date.now(), status: 'pending', uid: u.uid,
           };
-          list.push(rec);
-          state.store.db.set('/signupPending/' + u.uid, rec).catch(() => {});
-        }
-        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      } catch (e) { /* 목록을 못 읽으면 명단만 보여 준다 */ }
+          if (!rows.some((r) => r.uid === u.uid)) state.store.db.set('/signupPending/' + u.uid, rec).catch(() => {});
+        });
+        /* 유령 행 정리 — 명단에는 있는데 /users 기준 대기 목록에 없는 행
+           (이미 승인·거절됐거나 지워진 계정)은 지운다. 숫자 배지가 남지 않게. */
+        const live = {};
+        pending.forEach((u) => { live[u.uid] = true; });
+        rows.forEach((r) => {
+          if (!live[r.uid]) state.store.db.remove('/signupPending/' + r.uid).catch(() => {});
+        });
+        return pending.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      } catch (e) {
+        /* /users 를 못 읽어도 명단은 그대로 보여 준다 (화면이 비지 않게). */
+        return rows;
+      }
     }
-    return list;
+    return rows;
   }
 
   /* 자동 승인: 켜 두면 새로 가입하는 학생이 승인 없이 바로 들어온다.
@@ -424,6 +444,31 @@
     const patch = adminSelfApprovalPatch(uid);
     await withTimeout(state.store.db.update('/users/' + uid, patch), 10000, '관리자 승인 상태를 저장하지 못했습니다. Firebase 보안 규칙을 확인해 주세요.');
     state.profile = Object.assign({}, state.profile || {}, patch);
+    return true;
+  }
+
+  /* ⚡ 자동 승인 자가 복구 (2026-12-12).
+     자동 승인이 켜져 있는데도 대기(pending)로 남은 본인 계정을 로그인 때 한 번 승인 상태로 올린다.
+     - 가입 중 경합으로 pending 이 먼저 쓰였거나
+     - 자동 승인 규칙이 게시되기 전에 가입해 대기로 남은 계정
+     이 스스로 풀린다. 거절(rejected)된 계정은 건드리지 않는다. */
+  async function ensureAutoApproval(uid) {
+    if (!uid || !state.user || state.user.uid !== uid) return false;
+    if (state.role === 'admin') return false;
+    if (profileStatus(state.profile) !== 'pending') return false;
+    let on = false;
+    try { on = await readAutoApproveFlag(4000); } catch (e) { on = false; }
+    if (!on) return false;
+    const now = Date.now();
+    const patch = {
+      status: 'approved', statusUpdatedAt: now,
+      approvedAt: now, approvedBy: uid, approvedByRole: 'auto', autoApproved: true,
+    };
+    await withTimeout(state.store.db.update('/users/' + uid, patch), 10000,
+      '자동 승인 상태를 저장하지 못했습니다. Firebase 보안 규칙을 확인해 주세요.');
+    state.profile = Object.assign({}, state.profile || {}, patch);
+    /* 대기 명단(있으면)에서도 뺀다 — 실패해도 로그인은 그대로 진행한다. */
+    try { await state.store.db.remove('/signupPending/' + uid); } catch (e) { /* 무시 */ }
     return true;
   }
 
@@ -1228,7 +1273,7 @@
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, loadSignupQueue, setSignupStatus,
     capOn, capRoleAllowed, CAP_SUBADMIN_ONLY,
-    autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers, ensureAdminApproval, adminSelfApprovalPatch,
+    autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers, ensureAdminApproval, adminSelfApprovalPatch, ensureAutoApproval,
     adminTabAccessMap, adminTabAccessValue, watchAdminTabAccess, setAdminTabAccess, clearAdminTabAccess, ADMIN_TAB_ROLES,
     suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,
     ontalk, ontalkCfg, loadOntalkSettings, ONTALK_MIN_INVITEES,

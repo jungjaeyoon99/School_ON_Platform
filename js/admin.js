@@ -1498,10 +1498,18 @@
       stopAuditWatch();
       const limit = Number(($('#auditLimit') || {}).value || 200);
       const paint = (rows) => { auditRows = (rows || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0)); drawRows(); };
+      const failed = (err) => {
+        const box = $('#auditList');
+        if (!box) return;
+        const msg = String((err && (err.message || err.code)) || '');
+        box.innerHTML = empty('🔒', /index|indexOn/i.test(msg)
+          ? '조회에 필요한 인덱스(/.indexOn)가 규칙에 없습니다. 최신 규칙을 게시해 주세요.'
+          : '운영 기록을 읽지 못했습니다. 보안 규칙이 아직 게시되지 않았는지 확인해 주세요.');
+      };
       try {
-        auditOff = store.db.watchQuery(source, { orderByChild: 'at', limitToLast: limit }, paint);
+        auditOff = store.db.watchQuery(source, { orderByChild: 'at', limitToLast: limit }, paint, failed);
       } catch (e) {
-        $('#auditList').innerHTML = empty('⚠️', '운영 기록을 불러오지 못했습니다.');
+        failed(e);
       }
     }
 
@@ -2115,14 +2123,17 @@
       });
     }
 
+    const viewerFailed = () => {
+      const box = listEl();
+      if (box) box.innerHTML = empty('🔒', '대화를 읽지 못했습니다. 보안 규칙이 아직 게시되지 않았는지 확인해 주세요.');
+    };
     try {
       off = C.ontalk.watchMessages(roomId, (msgs) => {
         const list = (msgs || []).map((x) => ({ key: x.key, ...x }));
         drawMsgs(list);
-      }, 100);
+      }, 100, viewerFailed);
     } catch (e) {
-      const box = listEl();
-      if (box) box.innerHTML = empty('⚠️', '대화를 불러오지 못했습니다.');
+      viewerFailed();
     }
     // 모달이 닫히면 구독을 해지한다(닫기 버튼·배경 클릭·ESC 모두).
     const observer = new MutationObserver(() => {

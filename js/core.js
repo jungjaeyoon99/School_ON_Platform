@@ -926,10 +926,10 @@
     },
 
     /* 관리자 전용: 방 대화 실시간 열람 (members 가 아니어도 읽을 수 있는 것은 규칙에서 admin 뿐) */
-    watchMessages(roomId, cb, limit) {
+    watchMessages(roomId, cb, limit, onErr) {
       if (!state.user) return () => {};
       return state.store.db.watchQuery('/ontalk/messages/' + roomId,
-        { orderByChild: 'at', limitToLast: Number(limit) || 100 }, cb);
+        { orderByChild: 'at', limitToLast: Number(limit) || 100 }, cb, onErr);
     },
 
     /* 관리자 전용: 부적절한 메시지 소프트 삭제(되돌리기 가능). 하드 삭제는 규칙에서 거부된다. */

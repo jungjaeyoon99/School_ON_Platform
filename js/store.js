@@ -45,7 +45,7 @@
         snap.forEach((child) => { list.push({ key: child.key, ...(child.val() || {}) }); });
         return list;
       },
-      watchQuery: (path, opts, cb) => {        let ref = dbSdk.ref(path);
+      watchQuery: (path, opts, cb, onErr) => {        let ref = dbSdk.ref(path);
         if (opts && opts.orderByChild) ref = ref.orderByChild(opts.orderByChild);
         if (opts && opts.limitToLast) ref = ref.limitToLast(opts.limitToLast);
         const handler = (snap) => {
@@ -53,7 +53,9 @@
           snap.forEach((child) => { list.push({ key: child.key, ...(child.val() || {}) }); });
           cb(list);
         };
-        ref.on('value', handler);
+        // 권한이 없거나 인덱스가 없으면 value 대신 error 로 온다 — 화면이 조용히 비지 않도록 알린다.
+        const fail = (err) => { if (typeof onErr === 'function') onErr(err); };
+        ref.on('value', handler, fail);
         return () => ref.off('value', handler);
       },
     };

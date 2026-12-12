@@ -190,6 +190,16 @@
           } else throw profileErr;
         }
         errEl.textContent = '';
+        /* 승인 대기 명단(/signupPending) — 부관리자·학생회가 승인 화면에서 보는 최소 정보.
+           실패해도 가입 자체를 막지 않는다. */
+        if (profile.status === 'pending') {
+          try {
+            await store.db.set('/signupPending/' + user.uid, {
+              name: profile.name, studentId: profile.studentId, email: profile.email || '',
+              createdAt: profile.createdAt, status: 'pending', uid: user.uid,
+            });
+          } catch (queueErr) { console.warn('signup queue write failed', queueErr); }
+        }
       } catch (writeErr) {
         const owner = await store.db.get('/studentIds/' + info.studentId).catch(() => null);
         const permission = /permission_denied/i.test(String(writeErr && writeErr.message)) || (writeErr && (writeErr.code === 'PERMISSION_DENIED' || writeErr.code === 'auth/permission-denied'));
@@ -844,7 +854,7 @@
   function noticeHtml(n, path, opts) {
     records.set(path, n);
     const o = opts || {};
-    const canDel = C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid;
+    const canDel = C.canModeratePath('/notices', n.authorRole || 'user', n.authorUid);
     return `<article class="notice-card ${n.deleted ? 'is-deleted' : ''}">
       <div class="head">
         ${n.pinned ? '<span class="badge badge-accent">📌 고정</span>' : ''}
@@ -1010,7 +1020,7 @@
         btn.addEventListener('click', async () => {
           const s = list.find((x) => x.key === btn.dataset.schedDel);
           if (!s) return;
-          if (!(C.canModerateAuthor(s.authorRole || 'user') || s.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          if (!(C.canModeratePath('/schedules', s.authorRole || 'user', s.authorUid))) { U.toast('삭제 권한이 없습니다.'); return; }
           const ok = await U.confirmDialog({ title: '일정을 삭제할까요?', message: s.title, confirmText: '삭제', danger: true });
           if (!ok) return;
           try { await C.mod.softDelete('/schedules/' + info.classKey + '/' + s.key, s); U.toast('삭제했습니다.', 'ok'); renderSchedule(); }
@@ -1024,7 +1034,7 @@
 
   function scheduleItemHtml(s, info, isPast) {
     records.set(`/schedules/${info.classKey}/${s.key}`, s);
-    const canDel = C.canModerateAuthor(s.authorRole || 'user') || s.authorUid === S().user.uid;
+    const canDel = C.canModeratePath('/schedules', s.authorRole || 'user', s.authorUid);
     return `<div class="sched-item ${isPast ? 'past' : ''} ${s.deleted ? 'is-deleted' : ''}">
       <div class="sched-when">
         <div class="m">${s.date ? U.esc(s.date.slice(5, 7)) + '월' : '—'}</div>
@@ -1110,7 +1120,7 @@
       if (!list.length) { host.innerHTML = emptyBox('💡', '아직 공유된 정보가 없습니다. 첫 글을 남겨 보세요!'); return; }
       host.innerHTML = list.map((p) => {
         records.set('/infoPosts/' + p.key, p);
-        const canDel = C.canModerateAuthor(p.authorRole || 'user') || p.authorUid === S().user.uid;
+        const canDel = C.canModeratePath('/infoPosts', p.authorRole || 'user', p.authorUid);
         const color = p.color && p.color !== 'plain' ? 'c-' + p.color : '';
         return `<article class="note ${color} ${p.deleted ? 'is-deleted' : ''}">
           <div class="row-between" style="gap:8px;align-items:flex-start">
@@ -1125,7 +1135,7 @@
         btn.addEventListener('click', async () => {
           const p = list.find((x) => x.key === btn.dataset.noteDel);
           if (!p) return;
-          if (!(C.canModerateAuthor(p.authorRole || 'user') || p.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          if (!(C.canModeratePath('/infoPosts', p.authorRole || 'user', p.authorUid))) { U.toast('삭제 권한이 없습니다.'); return; }
           const ok = await U.confirmDialog({ title: '글을 삭제할까요?', message: p.title || '', confirmText: '삭제', danger: true });
           if (!ok) return;
           try { await C.mod.softDelete('/infoPosts/' + p.key, p); U.toast('삭제했습니다.', 'ok'); renderInfo(); }
@@ -1248,9 +1258,9 @@
 
   function chatMessageHtml(m) {
     const mine = m.uid === S().user.uid;
-    const canDel = C.canModerateAuthor(m.role || 'user') || mine;
-    const canTimeout = C.canActOn(m.role || 'user', 'timeout') && m.uid !== S().user.uid;
-    const canBan = C.canActOn(m.role || 'user', 'ban') && m.uid !== S().user.uid;
+    const canDel = C.canModeratePath('/chat', m.role || 'user', m.uid);
+    const canTimeout = C.capOn('access_timeout') && C.canActOn(m.role || 'user', 'timeout') && m.uid !== S().user.uid;
+    const canBan = C.capOn('access_ban') && C.canActOn(m.role || 'user', 'ban') && m.uid !== S().user.uid;
     if (m.deleted) {
       return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">관리자에 의해 삭제된 메시지입니다</div><div class="time">${U.esc(U.fmtTime(m.createdAt))}</div></div></div>`;
     }
@@ -1432,7 +1442,7 @@
       if (!list.length) { host.innerHTML = emptyBox('🎬', '아직 공유된 릴스가 없습니다.'); return; }
       host.innerHTML = list.map((r) => {
         records.set('/reels/' + r.key, r);
-        const canDel = C.canModerateAuthor(r.authorRole || 'user') || r.authorUid === S().user.uid;
+        const canDel = C.canModeratePath('/reels', r.authorRole || 'user', r.authorUid);
         return `<article class="reel-card ${r.deleted ? 'is-deleted' : ''}">
           <div class="reel-thumb">🎬</div>
           <div class="reel-body">
@@ -1453,7 +1463,7 @@
         btn.onclick = async () => {
           const r = list.find((x) => x.key === btn.dataset.reelDel);
           if (!r) return;
-          if (!(C.canModerateAuthor(r.authorRole || 'user') || r.authorUid === S().user.uid)) { U.toast('삭제 권한이 없습니다.'); return; }
+          if (!(C.canModeratePath('/reels', r.authorRole || 'user', r.authorUid))) { U.toast('삭제 권한이 없습니다.'); return; }
           const ok = await U.confirmDialog({ title: '릴스를 삭제할까요?', message: r.title || r.url, confirmText: '삭제', danger: true });
           if (!ok) return;
           try { await C.mod.softDelete('/reels/' + r.key, r); U.toast('삭제했습니다.', 'ok'); renderReels(); }

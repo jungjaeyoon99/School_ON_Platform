@@ -36,6 +36,7 @@
 | 2026-12-12 11:05 · 건의함 답변·ON톡 열람·운영 기록 추가 전 (`74e1f2c`) | `backups/20261212-1105-pre-suggestions-ontalk-view/` (작업 사본 · `.gitignore`) + git 태그 **`pre-suggestions-ontalk-view-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1105-pre-suggestions-ontalk-view/` (비공개, 커밋 `2a1a77d`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 
 | 2026-12-12 12:45 · admin 전권·탭 접근 관리·admin 자동 승인 추가 전 (`f777d89`) | `backups/20261212-1245-pre-admin-tab-access/` (작업 사본 · `.gitignore`) + git 태그 **`pre-admin-tab-access-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1245-pre-admin-tab-access/` (비공개, 커밋 `9e661dc`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 14:15 · 기본값 전체 OFF·권한 세분화·admin 강제 접근 전 (`ab190da`) | `backups/20261212-1415-pre-default-off-itemize/` (작업 사본 · `.gitignore`) + git 태그 **`pre-default-off-itemize-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1415-pre-default-off-itemize/` (비공개) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
 사이트로 배포되지 않는 보관용입니다.
@@ -304,15 +305,22 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 
 - 루트 기본값은 읽기/쓰기 모두 거부, 노드별로만 허용 — **admin 도 규칙에 없는 경로는 쓸 수 없습니다**(`$other` 미지의 키도 admin 이라고 열지 않음)
 - **admin 전권(roles 제외)**: `roles/{uid} === 'admin'` 은 `/messages`(목록·단건)·`/messages/{id}/readBy/{uid}`·`/access`(삭제·정리 포함)·`/studentIdRequests/{uid}`·`/ipBlocks`(목록)·`/settings`·`/bans`·`/restrictions` 등 **정의된 모든 노드**를 읽고 쓸 수 있습니다. `/roles` 는 `".write": false` 그대로입니다
-- **관리자 권한(`/settings/adminTabAccess/{키}/{역할}`)**: 쓰기는 admin 만, 읽기는 직원만. 값은 **boolean 만** 허용하고 키는 화이트리스트(21개: 탭 16 + 세부 동작 5)입니다. admin 행 자체가 없어 admin 은 항상 허용입니다. **관리·민감 키**(`screentime`·`accounts`·`userlimits`·`tabs`·`timetable`·`settings`·`reels`·`access_ban`·`ontalk_suspend`·`audit`)는 `studentcouncil: true` 쓰기 자체가 `.validate` 에서 거부되고, 해당 데이터 규칙도 학생회를 무조건 거부합니다(설정을 우회해도 동일).
-- **권한의 데이터 반영**: 끈 탭/동작은 규칙에서도 그 역할의 쓰기를 막습니다 — 공지(`notices` + `notices_send`)·탭 관리(`tabs`)·학번(`studentids` + `studentids_edit`)·차단(`access` + `access_ban`)·시간 제한(`access_timeout`)·건의 답변(`suggestions`)·운영 기록(`audit`)·ON톡 관리(`ontalk` + `ontalk_suspend`). 관리자 전용 탭(쪽지·계정 조회·스크린타임·시간표 설정·릴스 도메인·설정·학생별 탭 제한)은 **부관리자에게 명시적으로 `true` 일 때만** 열립니다(기본 거부, 학생회 불가)
+- **관리자 권한(`/settings/adminTabAccess/{키}/{역할}`)**: 쓰기는 admin 만, 읽기는 직원만. 값은 **boolean 만** 허용하고 키는 화이트리스트입니다. **2026-12-12부터 모든 권한의 기본값은 꺼짐(OFF)** — 값이 없으면(null) 거부이고, `=== true` 로 저장된 권한만 적용됩니다. admin 행 자체가 없어 admin 은 언제나 허용입니다.
+  - 콘솔 탭(보기): `overview`·`approvals`·`suggestions`·`ontalk`·`notices`·`studentids`·`access`·`tabs`·`messages`·`audit`(+ 부관리자 전용 `timetable`·`reels`·`screentime`)
+  - 동작(권한): `notices_send`(작성)·`notices_edit`(수정)·`notices_delete`(삭제·복구)·`approvals_status`·`suggestions_reply`·`suggestions_delete`·`studentids_index`(학번 색인 수정)·`studentids_requests`(변경 요청 처리)·`access_ban`·`access_timeout`·`ontalk_approve`·`ontalk_suspend`·`ontalk_restrict`·`schedule_moderate`·`info_moderate`·`chat_moderate`·`reels_moderate`·`audit`
+  - **학생회(studentcouncil)가 켤 수 없는 키**(`—`): `tabs`·`timetable`·`userlimits`·`accounts`·`reels`·`screentime`·`settings`·`messages`·`access_ban`·`access_timeout`·`ontalk_suspend`·`ontalk_restrict`·`audit`·`notices_delete`·`suggestions_delete`·`studentids_index`·`schedule_moderate`·`info_moderate`·`chat_moderate`·`reels_moderate`. `.validate` 가 `studentcouncil: true` 쓰기 자체를 거부하고, 데이터 규칙에도 학생회 분기를 두지 않습니다(설정을 우회해도 동일).
+  - 값을 지우면(↺) 다시 **꺼짐**입니다(기본값 = OFF).
+- **권한의 데이터 반영**: 탭/동작을 켜지 않으면 규칙에서도 그 역할의 쓰기가 거부됩니다 — 공지(작성·수정·삭제 분리)·학번(색인/요청 분리)·차단/시간 제한·건의 답변/삭제·ON톡 승인/중지/제한·스케줄·정보·채팅·릴스 운영·쪽지·탭 관리·스크린타임·시간표·릴스 도메인. 관리자 전용이던 탭은 **부관리자에게 명시적으로 `true` 일 때만** 열립니다(학생회 불가).
+- **admin 강제 접근**: 어떤 권한 설정·차단·시간 제한·탭 제한도 admin 을 막지 못합니다. `/settings/adminTabAccess` 에는 `admin` 키를 쓸 수 없고(`$role` validate), 모든 데이터 규칙의 admin 분기는 설정을 보지 않습니다. admin 프로필·역할·학번·요청은 admin 만 읽고 쓸 수 있으며, **admin 의 학번은 그 admin 본인만** 바꿀 수 있습니다(다른 admin 포함 거부).
+  - `/users` 목록과 `/roles` 목록은 **admin 만** 읽습니다(각자는 `/roles/{uid}` 로 자기 역할만). 부관리자·학생회는 필요한 계정만 단건으로 읽고, admin 프로필 읽기가 거부되므로 관리자 행은 화면에서 감춥니다.
+- **가입 대기 명단 `/signupPending/{uid}`**: 부관리자·학생회가 승인 화면에서 보는 최소 정보(이름·학번·이메일·가입시각·상태). 가입 시 본인이 `pending` 으로 만들고, 승인/거절하면 지웁니다. 읽기는 승인 권한+승인 탭이 켜진 역할과 admin 만입니다.
 - **admin 계정 제한 금지**: `bans/uid/{admin}`·`timeoutUntil`·`blocks`·`blockedTabs`·`ontalk/restrictions/uids/{admin}` 은 **admin 자신을 포함해 누구도** 만들 수 없고, admin 프로필은 삭제할 수 없습니다(해제·0으로 초기화는 허용). admin 계정을 `rejected` 로 바꾸는 것도 거부됩니다
 - **admin 가입 자기 승인**: 프로필 생성·상태 전환에서 `status: "approved"` 는 `roles/{uid} === 'admin'` 인 본인에게만 추가 허용(자동 승인 여부와 무관). 일반 학생은 `autoApprove === true` 일 때만 생성 시 승인됩니다
 - **학생 프로필 삭제 금지**: `/users/{uid}` 통째 삭제는 admin 만, admin 프로필은 불가. 학생이 자기 `blocks` 노드를 지워 제한을 푸는 우회도 막았습니다(`blocks`·`blockedTabs` validate)
 - **학번 선점 금지**: 이미 학번이 있는 학생은 다른 빈 학번을 추가로 차지할 수 없습니다(본인 학번 재등록만 허용)
 - `roles`는 **클라이언트에서 쓸 수 없음**(관리자 포함). Firebase Console에서만 변경 — 앱은 읽기만 합니다
 - `studentIds`는 **비어 있을 때 본인 UID로만** 1회 등록(중복 방지), 해제·재할당은 관리자·부관리자·학생회. 값은 UID 모양(영숫자·`_`·`-` 6~64자)만, 단건 읽기도 **로그인 사용자만**(비로그인 중복 조회 차단)
-- **회원가입 승인**: 프로필 생성은 `status: "pending"` 필수(승인된 상태로 만들거나 `status`를 빼고 만들 수 없음) — 단, **자동 승인이 켜져 있으면**(`/settings/signupApproval/autoApprove === true`) 가입 생성만 `approved` 허용. `approved`/`rejected` 전환은 관리자 또는 **권한을 켠** 부관리자·학생회만, 본인은 불가(자동 승인이 켜져 있어도 가입 후 자기 승인은 거부). 승인 전 계정은 채팅·공지·스케줄·정보·릴스·건의 **쓰기가 거부**(읽기는 그대로). `/users` 목록 읽기는 관리자 + 권한을 켠 부관리자·학생회, `/settings/signupApproval` 쓰기(`autoApprove`·`lastBulkApprove` 포함)는 관리자만.
+- **회원가입 승인**: 프로필 생성은 `status: "pending"` 필수(승인된 상태로 만들거나 `status`를 빼고 만들 수 없음) — 단, **자동 승인이 켜져 있으면**(`/settings/signupApproval/autoApprove === true`) 가입 생성만 `approved` 허용. `approved`/`rejected` 전환은 관리자 또는 **승인 권한과 승인 탭을 함께 켠** 부관리자·학생회만, 본인은 불가(자동 승인이 켜져 있어도 가입 후 자기 승인은 거부). 승인 전 계정은 채팅·공지·스케줄·정보·릴스·건의 **쓰기가 거부**(읽기는 그대로). `/users` 목록 읽기는 **admin 만**, `/settings/signupApproval` 쓰기(`autoApprove`·`lastBulkApprove` 포함)는 관리자만.
 - **부분 갱신**: `users/$uid` 검증은 프로필 생성일 때만 `name`을 요구하고, 기존 계정의 `status`만 바꾸는 부분 갱신(여러 명을 한 번에 쓰는 multi-path `update()` 포함)은 그대로 통과합니다.
 - **모양 검증(validate)**: 글·프로필·설정 등 모든 노드에 **허용 필드 목록**을 두고, 타입·길이·범위·열거값을 확인합니다. 작성자(`authorUid`·`uid`·`fromUid`·`by`)·`createdAt`·`authorRole`은 한 번 쓰이면 바꿀 수 없고, 모르는 필드는 **새로 추가할 수만 없고**(기존에 있던 값은 그대로 둠) 새로 만드는 글·기록은 필수 항목이 빠지면 거부됩니다. 범위 예: 이름 40자·제목 120자·본문 5000자·채팅 500자, `grade` 0~6·`classNum` 0~30·`number` 0~60, 하루 스크린타임 0~1440분.
 - `studentIds/{학번}` 단건 읽기는 가입 전 중복 확인을 위해 허용하지만, 목록은 로그인 사용자만
@@ -338,16 +346,16 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 - **모르는 설정 키 차단**: `/settings` 아래에 규칙에 없는 키를 새로 만드는 쓰기는 거부됩니다(기존 값 유지·삭제는 허용).
 - **ON톡**: `/ontalk` 는 루트에서 읽기/쓰기 모두 거부이고, 방은 **개설(`!data.exists()`)** 과 **자식 경로별 쓰기**로만 나뉩니다 — 방 전체를 덮어쓰는 쓰기는 만들 수 없습니다. `state`·`approval`·`timeout`·`counts` 는 **객체 단위**로만 써서 사유·시각·승인자·카운터를 함께 검증하고, 상태 전이는 위 표의 경로만 허용합니다. 방 이름 40자·메시지 500자·사유 200자, `invites` 총원은 개설 시 2~20, `counts.accepted` 는 **초대받은 본인만 +1**(초대가 `pending` 일 때 한 번), 방을 열려면 `approval` 과 `accepted === invites` 가 모두 필요합니다. 메시지는 `active` 방의 참여자만, `now` 로 **채팅 가능 시간·방 타임아웃**을 확인해 거부하며, UID 이용 제한도 규칙에서 막습니다. 학생은 자기가 속한(또는 초대받은) 방과 그 메시지만 읽고, `/ontalk/restrictions` 목록은 관리자만 읽습니다(본인 제한 1건은 본인이 읽음).
 
-> 규칙은 식 평가기로 **892개 검사**(정적 검사 14 + 읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인 + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 신원·역할 위장 차단 + 역할 경계 + **admin 전권·관리자 권한 관리(탭·동작)·admin 계정 제한 금지·admin 가입 자기 승인 + 비관리자 전면 잠금(역할별·비로그인)**)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 325건 재생**을 확인했고,
-> 화면은 jsdom 하네스로 **371개** 동작을 확인했습니다.
+> 규칙은 식 평가기로 **997개 검사**(정적 검사 14 + 읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인 + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 신원·역할 위장 차단 + 역할 경계 + **admin 전권·admin 설정/역할/학번 보호·접근 로그/변경 기록·기본값 전수 OFF·admin 강제 접근·가입 대기 명단** + 비관리자 전면 잠금(역할별·비로그인)**)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 345건 재생**을 확인했고,
+> 화면은 jsdom 하네스로 **386개** 동작을 확인했습니다.
 > 다만 이 저장소의 `database.rules.json`은 **변경할 때마다 Firebase Console에 다시 게시해야** 합니다.
 > 콘솔 → Realtime Database → 규칙에 붙여넣고 **게시**해야 가입 승인·쓰기 제한이 실제로 동작합니다.
 > 게시 후 콘솔의 **규칙 시뮬레이터**로 한 번 더 확인하는 것을 권장합니다.
 >
 > 규칙 파일을 다시 만들 때는 **`build_rules.py` → `ontalk_rules.py` → `harden_rules.py`** 순서로 실행합니다
-> (모두 `scratch/soptest/`). 마지막 `harden_rules.py` 가 하드 삭제 금지·시각 창·신원/역할 고정을 다시 입힙니다.
+> (모두 `scratch/soptest/`). 마지막 `harden_rules.py` 가 기본값 OFF·권한 세분화·admin 보호·하드 삭제 금지·시각 창·신원/역할 고정을 다시 입힙니다.
 > 게시 전에는 **`python3 scratch/soptest/rules_test.py`** (안에서 `rules_lint.py` 정적 검사까지 실행) 와
-> **`node scratch/soptest/run.js`** (화면 371개 + 클라이언트 쓰기 기록) 를 통과하는지 확인합니다.
+> **`node scratch/soptest/run.js`** (화면 386개 + 클라이언트 쓰기 기록) 를 통과하는지 확인합니다.
 > `rules_lint.py` 는 `node` 없이도 `python3 scratch/soptest/rules_lint.py` 로 단독 실행됩니다.
 
 ---

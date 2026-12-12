@@ -15,6 +15,7 @@
   let allUsers = {};
   let allRoles = {};
   let usersLoadError = false;
+  let pendingQueueCount = 0;
 
   const SECTIONS = [
     { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
@@ -43,32 +44,35 @@
      - 역할 자체가 고정된 칸(운영 기록 → 학생회)은 토글을 잠근다.
      - 값이 없으면 지금까지의 기본값(역할 목록 + 권한 게이트)을 그대로 쓴다. */
   const TAB_ROLE_LOCKED = { audit: ['studentcouncil'] };
+  /* 관리 콘솔 탭 중 부관리자에게도 열지 않는 탭 (토글 자체를 만들지 않는다) */
+  const VIEW_FIXED_ADMIN = ['settings', 'accounts', 'userlimits'];
+  /* 학생회에게 열 수 없는 콘솔 탭 */
+  const VIEW_SUBADMIN_ONLY = ['tabs', 'timetable', 'userlimits', 'accounts', 'reels', 'screentime', 'settings', 'messages'];
   function roleFixLocked(sec, role) {
     return !!(TAB_ROLE_LOCKED[sec.key] && TAB_ROLE_LOCKED[sec.key].indexOf(role) >= 0);
   }
-  function sectionDefaultAllowed(sec, role) {
-    if (!sec) return false;
-    if (sec.locked) return false;
+  function viewRoleAllowed(sec, role) {
+    if (!sec || sec.locked) return false;
+    if (VIEW_FIXED_ADMIN.indexOf(sec.key) >= 0) return false;
     if (roleFixLocked(sec, role)) return false;
-    if (!sec.roles.includes(role)) return false;
-    if (sec.gate && !sec.gate(role)) return false;
+    if (role !== 'subadmin' && role !== 'studentcouncil') return false;
+    if (role === 'studentcouncil' && VIEW_SUBADMIN_ONLY.indexOf(sec.key) >= 0) return false;
     return true;
   }
-  /* 섹션 표시 규칙: 역할 + 관리자가 정한 탭 접근(실시간)을 함께 본다. */
+  /* 섹션 표시 규칙: 역할 + 관리자가 정한 탭 접근(실시간)을 함께 본다.
+     2026-12-12 — 부관리자·학생회는 명시적으로 켜진(true) 탭만 본다. 기본은 꺼짐. */
   function sectionAllowed(sec, roleArg) {
     if (!sec) return false;
     const role = roleArg || S().role;
     if (role === 'admin') return true;
-    if (sec.locked) return false;
-    if (roleFixLocked(sec, role)) return false;
-    const explicit = C.adminTabAccessValue(sec.key, role);
-    if (explicit === true) return true;
-    if (explicit === false) return false;
-    return sectionDefaultAllowed(sec, role);
+    if (!viewRoleAllowed(sec, role)) return false;
+    if (C.capOn(sec.key, role) !== true) return false;
+    if (sec.gate && !sec.gate(role)) return false;
+    return true;
   }
   function firstAllowedKey() {
     const sec = SECTIONS.find((s) => sectionAllowed(s));
-    return sec ? sec.key : 'overview';
+    return sec ? sec.key : null;
   }
 
   document.addEventListener('DOMContentLoaded', boot);
@@ -148,7 +152,7 @@
   function buildNav() {
     const nav = $('#sideNav');
     const allowedSections = SECTIONS.filter((s) => sectionAllowed(s));
-    const pendingCount = C.pendingUsers(allUsers).length;
+    const pendingCount = pendingQueueCount;
     nav.innerHTML = '<div class="side-group">운영</div>' + allowedSections.map((s) =>
       `<button class="side-item ${s.key === current ? 'active' : ''}" type="button" data-section="${s.key}">
         <span class="ico">${s.icon}</span><span class="tm">${U.esc(s.label)}</span>
@@ -170,7 +174,7 @@
     if (!sectionAllowed(sec)) {
       current = '';
       $('#panelTitle').textContent = '권한 없음';
-      $('#panelRoot').innerHTML = empty('🔒', '이 역할에 열린 관리자 탭이 없습니다. 관리자에게 「탭 접근 관리」에서 접근을 요청해 주세요.');
+      $('#panelRoot').innerHTML = empty('🔒', '허용된 관리자 탭이 없습니다. 관리자에게 권한 설정을 요청하세요.');
       return;
     }
     stopAuditWatch();
@@ -188,9 +192,21 @@
   }
 
   async function refreshUsers() {
+    allUsers = {};
+    allRoles = {};
+    Object.keys(profileCache).forEach((k) => delete profileCache[k]);
+    Object.keys(profileDenied).forEach((k) => delete profileDenied[k]);
+    if (!C.isAdmin()) {
+      /* 부관리자·학생회에게 /users·/roles 목록은 닫혀 있다. 필요한 행만 그때 그때 읽는다. */
+      usersLoadError = false;
+      pendingQueueCount = 0;
+      try { pendingQueueCount = (await C.loadSignupQueue()).length; } catch (e) { pendingQueueCount = 0; }
+      return;
+    }
     try {
       allUsers = (await store.db.get('/users')) || {};
       allRoles = (await store.db.get('/roles')) || {};
+      pendingQueueCount = C.pendingUsers(allUsers).length;
       usersLoadError = false;
     } catch (e) { allUsers = {}; allRoles = {}; usersLoadError = true; }
   }
@@ -214,9 +230,34 @@
       }
     });
   }
-  function roleOf(uid) { return allRoles[uid] || 'user'; }
+  /* 2026-12-12 — /users 목록과 /roles 목록은 admin 만 읽는다.
+     부관리자·학생회는 필요한 계정만 한 건씩 읽고(profileFor), admin 계정은 규칙이 거부하므로
+     "권한 없음(= 관리자 계정)"으로 판단해 목록에서 감춘다. */
+  const profileCache = {};
+  const profileDenied = {};
+  async function profileFor(uid) {
+    if (!uid) return null;
+    if (allUsers[uid]) return allUsers[uid];
+    if (Object.prototype.hasOwnProperty.call(profileCache, uid)) return profileCache[uid];
+    try {
+      const p = await store.db.get('/users/' + uid);
+      profileCache[uid] = p || {};
+      return profileCache[uid];
+    } catch (e) {
+      profileDenied[uid] = true;
+      profileCache[uid] = null;
+      return null;
+    }
+  }
+  function profileDeniedFor(uid) { return !!profileDenied[uid]; }
+  function roleOf(uid) {
+    if (allRoles[uid]) return allRoles[uid];
+    if (uid && S().user && uid === S().user.uid) return S().role;
+    return profileDeniedFor(uid) ? 'admin' : 'user';
+  }
   function userLabel(uid) {
-    const u = allUsers[uid];
+    const u = allUsers[uid] || profileCache[uid];
+    if (profileDeniedFor(uid)) return '관리자 계정';
     return u ? `${u.name || '이름없음'} (${u.studentId || '학번없음'})` : uid;
   }
   function findUidBySid(sid) {
@@ -333,9 +374,10 @@
     const list = Object.keys(notices).map((k) => ({ key: k, ...notices[k] }))
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const visible = C.isAdmin() ? list : list.filter((n) => !n.deleted);
+    const canSend = C.capOn('notices_send');
 
     host.innerHTML = panelHead('공지사항', '공지를 전송하고 관리합니다. 상위 권한의 공지는 수정·삭제할 수 없습니다.') + `
-      <div class="admin-card">
+      ${canSend ? `<div class="admin-card">
         <h3>새 공지 보내기</h3>
         <div class="form-grid">
           <div class="field"><label>제목 *</label><input class="input" id="ntTitle" maxlength="80" placeholder="예: 12월 학사 일정 안내" /></div>
@@ -344,13 +386,13 @@
           <p class="form-error" id="ntErr"></p>
           <div><button class="btn btn-primary" type="button" id="ntSend">공지 보내기</button></div>
         </div>
-      </div>
+      </div>` : '<div class="admin-card"><p class="hint">공지 작성·전송 권한이 꺼져 있습니다. 관리자에게 요청하세요.</p></div>'}
       <div class="admin-card">
         <h3>공지 목록 <span class="badge">${visible.length}</span></h3>
         <div class="list" style="gap:8px">${visible.length ? visible.map((n) => noticeRow(n)).join('') : empty('📢', '공지가 없습니다.')}</div>
       </div>`;
 
-    $('#ntSend').onclick = async () => {
+    if ($('#ntSend')) $('#ntSend').onclick = async () => {
       const title = $('#ntTitle').value.trim();
       const body = $('#ntBody').value.trim();
       const err = $('#ntErr');
@@ -388,7 +430,8 @@
   }
 
   function noticeRow(n) {
-    const can = C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid;
+    const canEdit = C.capOn('notices_edit') && (C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid);
+    const canDelete = C.capOn('notices_delete') && (C.canModerateAuthor(n.authorRole || 'user') || n.authorUid === S().user.uid);
     return `<div class="row-item ${n.deleted ? 'is-deleted' : ''}" data-key="${U.esc(n.key)}">
       <div class="grow">
         <div style="font-weight:700;font-size:13.8px">${n.pinned ? '📌 ' : ''}${U.esc(n.title || '')}
@@ -396,8 +439,8 @@
         <div class="sub">${U.esc(n.authorName || '')} · ${U.roleLabel(n.authorRole || 'user')} · ${U.esc(U.fmtDateTime(n.createdAt))}</div>
       </div>
       ${C.isAdmin() && n.deleted ? `<button class="btn btn-sm btn-ghost" type="button" data-nt-action="restore" data-key="${U.esc(n.key)}">복구</button>` : ''}
-      ${!n.deleted && can ? `<button class="btn btn-sm btn-ghost" type="button" data-nt-action="edit" data-key="${U.esc(n.key)}">수정</button>` : ''}
-      ${!n.deleted && can ? `<button class="btn btn-sm btn-danger" type="button" data-nt-action="del" data-key="${U.esc(n.key)}">삭제</button>` : ''}
+      ${!n.deleted && canEdit ? `<button class="btn btn-sm btn-ghost" type="button" data-nt-action="edit" data-key="${U.esc(n.key)}">수정</button>` : ''}
+      ${!n.deleted && canDelete ? `<button class="btn btn-sm btn-danger" type="button" data-nt-action="del" data-key="${U.esc(n.key)}">삭제</button>` : ''}
     </div>`;
   }
 
@@ -540,8 +583,8 @@
   async function renderApprovals(host) {
     if (!C.canApproveSignups()) { host.innerHTML = empty('🔐', '회원가입 승인 권한이 없습니다.'); return; }
     await refreshUsers();
-    const everyone = Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) }));
-    const pending = C.pendingUsers(allUsers);
+    const pending = await C.loadSignupQueue();
+    const everyone = C.isAdmin() ? Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) })) : [];
     const decided = everyone
       .filter((u) => u.status === 'rejected' || (u.status === 'approved' && (u.statusBy || u.approvedBy)))
       .sort((a, b) => (b.statusUpdatedAt || 0) - (a.statusUpdatedAt || 0))
@@ -628,7 +671,7 @@
     $$('[data-approve]', host).forEach((btn) => {
       btn.onclick = async () => {
         const uid = btn.dataset.approve;
-        const u = allUsers[uid] || {};
+        const u = pending.find((x) => x.uid === uid) || allUsers[uid] || {};
         btn.disabled = true;
         try {
           await C.setSignupStatus(uid, 'approved');
@@ -643,7 +686,7 @@
     $$('[data-reject]', host).forEach((btn) => {
       btn.onclick = () => {
         const uid = btn.dataset.reject;
-        const u = allUsers[uid] || {};
+        const u = pending.find((x) => x.uid === uid) || allUsers[uid] || {};
         U.modal({
           title: `가입 거절 · ${u.name || '학생'}`,
           body: `<p class="muted small" style="margin-bottom:12px">거절된 계정은 앱에 들어갈 수 없고, 로그인하면 거절 안내가 보입니다. (다시 승인할 수도 있습니다)</p>
@@ -733,18 +776,19 @@
   /* 관리자 전용 — 토글을 만들지 않고 — 로 표시한다. 규칙도 admin 만 허용한다. */
   const FIXED_CAPS = [
     { key: 'perm_settings', group: 'fixed', label: '권한 설정', desc: '승인 권한 관리 · 관리자 권한 관리 화면 자체' },
-    { key: 'access_logs', group: 'fixed', label: '접속 기록 조회', desc: 'IP·방문 로그 (/access)' },
+    { key: 'access_logs', group: 'fixed', label: '접속 기록 조회', desc: 'IP·방문 로그 (/access) — 규칙에서 admin 전용' },
     { key: 'access_restrict', group: 'fixed', label: '학급·학년 이용 제한', desc: '반·학년 전체 차단 (/restrictions)' },
+    { key: 'accounts_list', group: 'fixed', label: '계정 조회·설정', desc: '전체 계정 목록 · 학교 이름/링크 설정 — admin 전용' },
+    { key: 'userlimits', group: 'fixed', label: '학생별 탭 제한', desc: 'UID별 탭 차단 — admin 전용' },
     { key: 'ontalk_view', group: 'fixed', label: 'ON톡 대화 열람', desc: '방 대화 실시간 보기 — 규칙에서 admin 전용' },
     { key: 'ontalk_delete', group: 'fixed', label: 'ON톡 방 삭제·복구', desc: '규칙에서 admin 전용' },
     { key: 'roles', group: 'fixed', label: '역할(role) 변경', desc: 'Firebase Console 에서만' },
   ];
 
   /* 학생회에게는 토글 자체를 만들지 않는 탭 (관리·민감). 규칙도 studentcouncil:true 를 거부한다. */
-  const VIEW_CAP_SUBADMIN_ONLY = ['tabs', 'timetable', 'userlimits', 'accounts', 'reels', 'screentime', 'settings'];
   const VIEW_CAP_RISK = {
     messages: '켜면 그 역할이 전체 쪽지를 보내고 보낸 쪽지 목록을 볼 수 있습니다.',
-    accounts: '켜면 그 역할이 전체 학생의 이름·학번·이메일 목록을 볼 수 있습니다.',
+    accounts: '켜면 전체 학생의 이름·학번·이메일 목록을 볼 수 있습니다. (지금은 admin 전용)',
     screentime: '켜면 그 역할이 전체 이용 한도·기간 제한을 바꿀 수 있습니다.',
     userlimits: '켜면 그 역할이 자기보다 낮은 계정의 탭을 제한할 수 있습니다.',
     settings: '켜면 그 역할이 학교 이름·링크를 바꿀 수 있습니다.',
@@ -752,22 +796,32 @@
     tabs: '켜면 그 역할이 학생 포털 탭을 끌 수 있습니다.',
   };
 
-  /* 동작(권한) — source 가 있으면 기존 권한 노드를 그대로 읽고 쓴다(단일 출처). */
+  /* 동작(권한) — source 가 있으면 기존 권한 노드를 그대로 읽고 쓴다(단일 출처).
+     2026-12-12 — 기본값은 전부 **꺼짐**. 역할별로 실제 데이터 노드를 같은 키로 막는다. */
   const ACTION_CAPS = [
-    { key: 'notices_send', group: 'action', label: '공지사항 전송', desc: '공지를 쓰고 고칩니다. (공지 탭 접근과 별개)', roles: ['subadmin', 'studentcouncil'], yes: true },
+    { key: 'notices_send', group: 'action', label: '공지 작성·전송', desc: '새 공지를 씁니다. (공지 탭 접근과 별개)', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'notices_edit', group: 'action', label: '공지 수정', desc: '이미 올라온 공지의 내용을 고칩니다.', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'notices_delete', group: 'action', label: '공지 삭제·복구', desc: '공지를 내리거나 되살립니다.', roles: ['subadmin'] },
     { key: 'approvals_status', group: 'action', label: '회원가입 승인·거절', desc: '가입 신청을 승인하거나 거절합니다.', source: 'signup', roles: ['subadmin', 'studentcouncil'] },
-    { key: 'suggestions_reply', group: 'action', label: '건의함 답변·정리', desc: '건의에 답변하고 건의를 정리합니다.', source: 'reply', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'suggestions_reply', group: 'action', label: '건의함 답변', desc: '건의에 답변을 달고 상태를 바꿉니다.', source: 'reply', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'suggestions_delete', group: 'action', label: '건의 삭제·복구', desc: '건의를 내리거나 되살립니다.', roles: ['subadmin'] },
+    { key: 'studentids_index', group: 'action', label: '학번 색인 수정', desc: '학번↔계정 연결을 직접 고칩니다.', roles: ['subadmin'] },
+    { key: 'studentids_requests', group: 'action', label: '학번 변경 요청 처리', desc: '학생이 올린 학번 변경 요청을 승인·거절합니다.', roles: ['subadmin', 'studentcouncil'] },
+    { key: 'access_ban', group: 'action', label: '계정·IP 차단·해제', desc: '차단 기록을 만들고 해제합니다.', roles: ['subadmin'] },
+    { key: 'access_timeout', group: 'action', label: '이용 시간 제한', desc: '로그인을 정해진 시간 동안 막습니다.', roles: ['subadmin'] },
     { key: 'ontalk_approve', group: 'action', label: 'ON톡 개설 승인·거절', desc: '새 채팅방 개설을 승인하거나 거절합니다.', source: 'ontalk', roles: ['subadmin', 'studentcouncil'] },
-    { key: 'ontalk_suspend', group: 'action', label: 'ON톡 중지·해제', desc: '채팅방을 중지하거나 다시 엽니다. (관리자 개설 방 제외)', roles: ['subadmin'], yes: true },
-    { key: 'studentids_edit', group: 'action', label: '학번 변경·승인', desc: '학번 인덱스를 고치고 변경 요청을 처리합니다.', roles: ['subadmin', 'studentcouncil'], yes: true },
-    { key: 'access_ban', group: 'action', label: '계정·IP 차단·해제', desc: '차단 기록을 만들고 해제합니다.', roles: ['subadmin'], yes: true },
-    { key: 'access_timeout', group: 'action', label: '이용 시간 제한', desc: '로그인을 정해진 시간 동안 막습니다.', roles: ['subadmin', 'studentcouncil'], yes: true },
-    { key: 'audit', group: 'action', label: '운영 기록 열람', desc: '감사 로그를 읽습니다. (관리자 기록은 제외)', source: 'moderation', roles: ['subadmin'] },
+    { key: 'ontalk_suspend', group: 'action', label: 'ON톡 중지·해제', desc: '채팅방을 중지하거나 다시 엽니다. (관리자 개설 방 제외)', roles: ['subadmin'] },
+    { key: 'ontalk_restrict', group: 'action', label: 'ON톡 이용 제한', desc: '특정 계정·IP의 ON톡 이용을 막습니다.', roles: ['subadmin'] },
+    { key: 'schedule_moderate', group: 'action', label: '스케줄 게시물 관리', desc: '학생 스케줄 글을 삭제·복구합니다.', roles: ['subadmin'] },
+    { key: 'info_moderate', group: 'action', label: '정보 공유 글 관리', desc: '정보 공유 글을 삭제·복구합니다.', roles: ['subadmin'] },
+    { key: 'chat_moderate', group: 'action', label: '채팅 메시지 관리', desc: '전학년 채팅 메시지를 삭제합니다.', roles: ['subadmin'] },
+    { key: 'reels_moderate', group: 'action', label: '릴스 게시물 관리', desc: '릴스 글을 삭제·복구합니다.', roles: ['subadmin'] },
+    { key: 'audit', group: 'action', label: '운영 기록 열람', desc: '부관리자·학생회의 활동 기록을 읽습니다. (관리자 기록은 제외)', source: 'moderation', roles: ['subadmin'], defaultOff: true },
   ];
 
   function viewCaps() {
-    return SECTIONS.filter((sec) => !sec.locked && sec.key !== 'audit').map((sec) => {
-      const roles = VIEW_CAP_SUBADMIN_ONLY.indexOf(sec.key) >= 0 ? ['subadmin'] : ['subadmin', 'studentcouncil'];
+    return SECTIONS.filter((sec) => !sec.locked && sec.key !== 'audit' && VIEW_FIXED_ADMIN.indexOf(sec.key) < 0).map((sec) => {
+      const roles = VIEW_SUBADMIN_ONLY.indexOf(sec.key) >= 0 ? ['subadmin'] : ['subadmin', 'studentcouncil'];
       return {
         key: sec.key, group: 'view', label: sec.label, desc: sec.desc, icon: sec.icon,
         view: sec, roles, risk: VIEW_CAP_RISK[sec.key] || '',
@@ -790,10 +844,8 @@
       const roles = (C.ontalkCfg() || {}).roles || {};
       return roles[role] === true;
     }
-    const stored = C.adminTabAccessValue(cap.key, role);
-    if (typeof stored === 'boolean') return stored;
-    if (cap.view) return sectionDefaultAllowed(cap.view, role);
-    return cap.yes === true;
+    /* 기본값은 꺼짐 — 값이 없으면(null) false. 예외 없이 명시적 true 만 허용. */
+    return C.adminTabAccessValue(cap.key, role) === true;
   }
   function capExplicit(cap, role) {
     if (cap.fixed || cap.source) return false;
@@ -862,14 +914,14 @@
     await C.loadSettings().catch(() => {});
     await C.ontalk.loadSettings().catch(() => {});
     host.innerHTML = panelHead('관리자 권한 관리',
-      '역할별로 콘솔 탭과 동작 권한을 한 곳에서 정합니다. 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') +
+      '역할별로 콘솔 탭과 동작 권한을 한 곳에서 정합니다. 모든 권한은 기본이 꺼짐이고, 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') +
       capGroupCard('view') + capGroupCard('action') + capGroupCard('fixed') + `
       <div class="admin-card">
         <p class="hint">
           · <strong>관리자(admin)는 항상 가능</strong>하고, 어떤 역할도 관리자를 막을 수 없습니다. (<span class="badge badge-accent">✔ 항상</span>)<br/>
-          · <strong>—</strong> 는 그 역할에 원래 열 수 없는 권한입니다. 토글을 만들지 않고, 규칙도 <code>studentcouncil: true</code> 같은 쓰기를 거부합니다.<br/>
-          · 값이 없으면 지금까지의 기본값을 따르고, ↺ 를 누르면 기본값으로 돌아갑니다.<br/>
-          · 탭을 꺼도 그 안의 <strong>동작 권한</strong>은 따로입니다(예: 공지 탭은 보되 전송은 못 하게).
+          · <strong>기본값은 모두 꺼짐(OFF)</strong>입니다. 토글을 직접 켠 권한만 적용되고, ↺ 를 누르면 꺼짐으로 돌아갑니다.<br/>
+          · <strong>—</strong> 는 그 역할에 열 수 없는 권한입니다. 토글을 만들지 않고, 규칙도 <code>studentcouncil: true</code> 같은 쓰기를 거부합니다.<br/>
+          · 탭을 꺼도 그 안의 <strong>동작 권한</strong>은 따로입니다(예: 공지 탭은 보되 작성은 못 하게).
         </p>
       </div>`;
 
@@ -1020,9 +1072,17 @@
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     const pending = requests.filter((r) => r.status === 'pending');
     const annual = C.settings().annualStudentIdReset || {};
-    const canEdit = S().role === 'admin' || S().role === 'subadmin';
-    // 계층 보호: 자기보다 높거나 같은 역할의 요청은 처리 버튼을 주지 않는다 (규칙에서도 거부)
-    const canHandleReq = (r) => C.isAdmin() || C.rank(S().role) > C.rank(roleOf(r.uid));
+    const canEdit = C.capOn('studentids_index');
+    const canRequests = C.capOn('studentids_requests');
+    /* 요청자 역할을 한 건씩 읽는다 — /roles 목록은 admin 만 읽을 수 있어서다.
+       읽기가 거부되면(null) 관리자 계정이므로, 목록에서 감추고 처리 버튼도 주지 않는다. */
+    const roleMap = {};
+    await Promise.all(requests.slice(0, 30).map(async (r) => {
+      roleMap[r.uid] = r.uid === (S().user && S().user.uid) ? S().role : await C.getRole(r.uid);
+    }));
+    const visibleRequests = requests.filter((r) => C.isAdmin() || roleMap[r.uid] !== null);
+    const canHandleReq = (r) => C.isAdmin() || (roleMap[r.uid] !== null && roleMap[r.uid] !== undefined
+      && C.rank(S().role) > C.rank(roleMap[r.uid] || 'user'));
 
     host.innerHTML = panelHead('학번 관리', '학번을 조회·수정하고, 학생이 요청한 학번 변경을 승인합니다.') + `
       <div class="admin-grid">
@@ -1046,9 +1106,9 @@
       </div>
 
       <div class="admin-card">
-        <h3>학번 변경 요청 <span class="badge badge-accent">${pending.length} 대기</span></h3>
+        <h3>학번 변경 요청 <span class="badge badge-accent">${visibleRequests.filter((r) => r.status === 'pending').length} 대기</span></h3>
         <div class="list" style="gap:8px">
-          ${requests.length ? requests.slice(0, 30).map((r) => `
+          ${visibleRequests.length ? visibleRequests.slice(0, 30).map((r) => `
             <div class="row-item">
               <div class="grow">
                 <div style="font-weight:700;font-size:13.6px">${U.esc(r.name || userLabel(r.uid))}
@@ -1057,7 +1117,7 @@
                 </div>
                 <div class="sub">${U.esc(r.reason || '사유 없음')} · ${U.esc(U.rel(r.createdAt))}</div>
               </div>
-              ${r.status === 'pending' && canHandleReq(r) ? `
+              ${r.status === 'pending' && canRequests && canHandleReq(r) ? `
                 <button class="btn btn-sm btn-primary" type="button" data-req-approve="${U.esc(r.uid)}">승인</button>
                 <button class="btn btn-sm btn-ghost" type="button" data-req-reject="${U.esc(r.uid)}">거절</button>`
                 : (r.status === 'pending' ? '<span class="badge badge-lav">🔒 상위 권한 요청</span>' : '')}
@@ -1207,7 +1267,7 @@
     const bans = bansRaw || {};
     const restrictions = restrictionsRaw || { classes: {}, grades: {} };
     const canIpLogs = C.isAdmin();
-    const canBan = S().role === 'admin' || S().role === 'subadmin';
+    const canBan = C.capOn('access_ban') && (S().role === 'admin' || S().role === 'subadmin');
 
     let html = panelHead('접근 관리', 'UID·IP 조회와 차단, 학급·학년 제한을 관리합니다.');
 
@@ -1308,8 +1368,8 @@
       }
       profile = profile || {};
       const targetRank = C.rank(role);
-      const canTime = C.canActOn(role, 'timeout');
-      const canBanTarget = C.canActOn(role, 'ban');
+      const canTime = C.capOn('access_timeout') && C.canActOn(role, 'timeout');
+      const canBanTarget = C.capOn('access_ban') && C.canActOn(role, 'ban');
       const banRec = (bans.uid && bans.uid[uid]) || await store.db.get('/bans/uid/' + uid).catch(() => null);
       box.innerHTML = userCard(uid, profile, role) + `
         <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
@@ -1576,9 +1636,9 @@
           <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
             ${!s.deleted && !lock.locked && canReply
               ? `<button class="btn btn-sm btn-primary" type="button" data-sug-reply="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">${reply ? '답변 수정' : '답변 작성'}</button>` : ''}
-            ${!s.deleted && !lock.locked && canReply
+            ${!s.deleted && !lock.locked && C.capOn('suggestions_delete')
               ? `<button class="btn btn-sm btn-danger" type="button" data-sug-del="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">삭제</button>` : ''}
-            ${s.deleted && isAdmin
+            ${s.deleted && C.capOn('suggestions_delete')
               ? `<button class="btn btn-sm btn-ghost" type="button" data-sug-restore="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">복구</button>` : ''}
           </div>
         </article>`;
@@ -1863,6 +1923,7 @@
     const canApprove = C.ontalk.canApprove();
     const canSuspend = C.ontalk.canSuspend();
     const canDelete = C.ontalk.canDelete();
+    const canRestrict = C.capOn('ontalk_restrict');
     const roomsRaw = (await store.db.get('/ontalk/rooms').catch(() => null)) || {};
     const rooms = Object.keys(roomsRaw).map((id) => Object.assign({ id }, roomsRaw[id] || {}))
       .sort((a, b) => (Number(b.lastMessageAt) || Number(b.createdAt) || 0) - (Number(a.lastMessageAt) || Number(a.createdAt) || 0));
@@ -1963,7 +2024,7 @@
         </div>
         <div class="admin-card">
           <h3>이용 제한 (채팅방 개설·수락·발화 금지)</h3>
-          <div class="form-grid two">
+          ${canRestrict ? `<div class="form-grid two">
             <div class="field"><label>UID 또는 학번</label><input class="input mono" id="otRestrictUid" placeholder="10224 또는 UID" /></div>
             <div class="field"><label>사유 *</label><input class="input" id="otRestrictReason" maxlength="120" placeholder="예: 채팅 도배" /></div>
           </div>
@@ -1971,16 +2032,16 @@
             <button class="btn btn-primary btn-sm" type="button" id="otRestrictAdd">UID 제한</button>
             <input class="input mono" id="otRestrictIp" placeholder="IP (예: 203.0.113.24)" style="max-width:200px" />
             <button class="btn btn-ghost btn-sm" type="button" id="otRestrictIpAdd">IP 제한</button>
-          </div>
+          </div>` : '<p class="hint">ON톡 이용 제한 권한이 꺼져 있습니다. 관리자에게 요청하세요.</p>'}
           <div class="list" style="margin-top:12px;gap:6px">
             ${Object.keys(restrictions.uids || {}).map((uid) => `<div class="row-item" style="padding:8px 11px">
               <div class="grow"><strong style="font-size:12.8px">👤 ${U.esc(uid.slice(0, 10))}</strong>
                 <div class="sub">${U.esc((restrictions.uids[uid] || {}).reason || '사유 없음')} · ${U.esc(U.rel((restrictions.uids[uid] || {}).at))}</div></div>
-              <button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-uid="${U.escAttr(uid)}">해제</button></div>`).join('')}
+              ${canRestrict ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-uid="${U.escAttr(uid)}">해제</button>` : ''}</div>`).join('')}
             ${Object.keys(restrictions.ips || {}).map((key) => `<div class="row-item" style="padding:8px 11px">
               <div class="grow"><strong style="font-size:12.8px" class="mono">🌐 ${U.esc(key)}</strong>
                 <div class="sub">${U.esc((restrictions.ips[key] || {}).reason || '사유 없음')} · ${U.esc(U.rel((restrictions.ips[key] || {}).at))}</div></div>
-              <button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-ip="${U.escAttr(key)}">해제</button></div>`).join('')}
+              ${canRestrict ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-unrestrict-ip="${U.escAttr(key)}">해제</button>` : ''}</div>`).join('')}
             ${Object.keys(restrictions.uids || {}).length + Object.keys(restrictions.ips || {}).length === 0 ? '<p class="hint">적용 중인 이용 제한이 없습니다.</p>' : ''}
           </div>
           <p class="hint" style="margin-top:10px">UID 제한은 규칙에서도 강제됩니다. IP 제한은 앱이 접속 IP를 확인해 적용합니다. (규칙은 접속 IP를 볼 수 없습니다)</p>

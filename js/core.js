@@ -74,6 +74,36 @@
       .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   }
 
+  /* 승인 대기 명단 — /signupPending (부관리자·학생회도 읽을 수 있는 최소 정보만).
+     admin 은 /users 목록도 읽을 수 있으므로, 예전에 만들어진 대기 계정이 있으면
+     명단에 채워 넣어 준다(다음부터 다른 역할도 볼 수 있게). */
+  async function loadSignupQueue() {
+    let queue = {};
+    try { queue = (await state.store.db.get('/signupPending')) || {}; }
+    catch (e) { queue = {}; }
+    const list = Object.keys(queue).map((uid) => ({ uid, ...(queue[uid] || {}) }))
+      .filter((u) => u && (u.status || 'pending') === 'pending')
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (state.role === 'admin') {
+      try {
+        const users = (await state.store.db.get('/users')) || {};
+        const known = {};
+        list.forEach((u) => { known[u.uid] = true; });
+        for (const u of pendingUsers(users)) {
+          if (known[u.uid] || !u.studentId) continue;
+          const rec = {
+            name: u.name || '학생', studentId: u.studentId, email: u.email || '',
+            createdAt: u.createdAt || Date.now(), status: 'pending', uid: u.uid,
+          };
+          list.push(rec);
+          state.store.db.set('/signupPending/' + u.uid, rec).catch(() => {});
+        }
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      } catch (e) { /* 목록을 못 읽으면 명단만 보여 준다 */ }
+    }
+    return list;
+  }
+
   /* 자동 승인: 켜 두면 새로 가입하는 학생이 승인 없이 바로 들어온다.
      값이 없거나 읽지 못하면 꺼진 것으로 본다(안전한 기본값). */
   function autoApproveOn() {
@@ -126,6 +156,8 @@
     }, status === 'approved' ? { approvedAt: now, approvedBy: state.user.uid, approvedByRole: state.role } : {},
        extra || {});
     await state.store.db.update('/users/' + uid, patch);
+    /* 대기 명단에서도 뺀다 (다른 역할이 목록을 볼 때 이미 처리된 신청이 남지 않게). */
+    try { await state.store.db.remove('/signupPending/' + uid); } catch (e) { /* 무시 */ }
     await pushAudit(status === 'approved' ? 'signupApprove' : 'signupReject', 'users/' + uid,
       { status, reason: (extra && extra.rejectReason) || '' });
     return patch;
@@ -232,6 +264,29 @@
     const value = isObj(entry) ? entry[role] : undefined;
     return typeof value === 'boolean' ? value : null;
   }
+  /* 권한 하나를 본다 — 2026-12-12부터 부관리자·학생회의 모든 권한은 **기본 꺼짐**이다.
+     /settings/adminTabAccess/{키}/{역할} === true 일 때만 허용하고, admin 은 언제나 허용한다.
+     승인·답변·ON톡 승인·운영 기록처럼 기존 설정 노드를 쓰는 권한은 그 노드를 그대로 본다. */
+  function capOn(key, roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    if (role !== 'subadmin' && role !== 'studentcouncil') return false;
+    if (key === 'approvals_status') return canApproveSignups(role);
+    if (key === 'suggestions_reply') return canReplySuggestions(role);
+    if (key === 'ontalk_approve') return ontalkRole(role);
+    if (key === 'audit') return canViewModeration(role);
+    return adminTabAccessValue(key, role) === true;
+  }
+  /* 학생회에게 열 수 없는 권한 (표시용 · 규칙의 TAB_SUBADMIN_ONLY 와 같은 목록) */
+  const CAP_SUBADMIN_ONLY = ['notices_delete', 'suggestions_delete', 'studentids_index', 'access_ban',
+    'access_timeout', 'ontalk_suspend', 'ontalk_restrict', 'audit', 'schedule_moderate',
+    'info_moderate', 'chat_moderate', 'reels_moderate'];
+  function capRoleAllowed(key, role) {
+    if (role === 'admin' || role === 'subadmin') return true;
+    if (role !== 'studentcouncil') return false;
+    return CAP_SUBADMIN_ONLY.indexOf(key) < 0;
+  }
+
   function watchAdminTabAccess(cb) {
     if (!state.store) return () => {};
     if (typeof state.tabAccessUnsub === 'function') {
@@ -279,6 +334,20 @@
   function isStaff() { return rank(state.role) >= 1; }
   function isAdmin() { return state.role === 'admin'; }
   function canModerateAuthor(authorRole) { return isStaff() && (state.role === 'admin' || rank(state.role) > rank(authorRole || 'user')); }
+  /* 글 종류별 운영(삭제·복구) 권한 — 2026-12-12부터 기본 꺼짐. 자기 글은 언제나 가능. */
+  const MODERATE_CAP = {
+    notices: 'notices_delete', suggestions: 'suggestions_delete', schedules: 'schedule_moderate',
+    infoPosts: 'info_moderate', chat: 'chat_moderate', reels: 'reels_moderate',
+  };
+  function canModeratePath(path, authorRole, authorUid) {
+    if (!state.user) return false;
+    if (authorUid && authorUid === state.user.uid) return true;
+    if (!canModerateAuthor(authorRole)) return false;
+    const kind = String(path || '').replace(/^\//, '').split('/')[0];
+    const cap = MODERATE_CAP[kind];
+    if (!cap) return state.role === 'admin';
+    return capOn(cap);
+  }
   function canActOn(targetRole, action) {
     if (!isStaff()) return false;
     if ((targetRole || 'user') === 'admin') return false;   // admin 계정에는 어떤 제한도 걸 수 없다
@@ -306,8 +375,14 @@
   /* ── data helpers ────────────────────────────────────────────────────── */
   async function getRole(uid) {
     if (!uid) return 'user';
-    const r = await state.store.db.get('/roles/' + uid);
-    return r || 'user';
+    try {
+      const r = await state.store.db.get('/roles/' + uid);
+      return r || 'user';
+    } catch (e) {
+      /* 2026-12-12 — /roles 목록은 admin 만 읽는다. 다른 사람의 역할을 못 읽으면
+         'user' 로 낮춰 잡지 않고 null 을 돌려준다 (화면은 "알 수 없음"으로 처리). */
+      return null;
+    }
   }
   async function getProfile(uid) {
     if (!uid) return null;
@@ -386,6 +461,16 @@
     }
     await withTimeout(state.store.db.set('/users/' + user.uid, base), 12000, '프로필을 저장하지 못했습니다. Firebase 보안 규칙을 확인해 주세요.');
     state.profile = base;
+    /* 승인 대기 명단(/signupPending) — 부관리자·학생회는 /users 목록을 읽을 수 없어,
+       대기 중인 가입만 따로 모아 둔다. 실패해도 가입을 막지 않는다. */
+    if (base.status === 'pending' && base.studentId) {
+      try {
+        await state.store.db.set('/signupPending/' + user.uid, {
+          name: base.name, studentId: base.studentId, email: base.email || '',
+          createdAt: base.createdAt, status: 'pending', uid: user.uid,
+        });
+      } catch (e) { console.warn('signup queue write failed', e); }
+    }
     return base;
   }
 
@@ -559,8 +644,7 @@
     async softDelete(path, record) {
       if (!state.user) throw new Error('로그인이 필요합니다.');
       const authorRole = (record && record.authorRole) || (record && record.role) || 'user';
-      const isAuthor = !!(state.user && record && (record.authorUid === state.user.uid || record.uid === state.user.uid));
-      if (!isAuthor && !canModerateAuthor(authorRole)) throw new Error('상위 권한의 글은 삭제할 수 없습니다.');
+      if (!canModeratePath(path, authorRole, record && (record.authorUid || record.uid))) throw new Error('이 글을 삭제할 권한이 없습니다.');
       await state.store.db.update(path, {
         deleted: true,
         deletedBy: state.user.uid,
@@ -572,7 +656,7 @@
     async restore(path, record) {
       if (!isStaff()) throw new Error('권한이 없습니다.');
       const authorRole = (record && record.authorRole) || (record && record.role) || 'user';
-      if (!canModerateAuthor(authorRole)) throw new Error('상위 권한의 글은 복구할 수 없습니다.');
+      if (!canModeratePath(path, authorRole, record && (record.authorUid || record.uid))) throw new Error('상위 권한의 글은 복구할 수 없습니다.');
       await state.store.db.update(path, {
         deleted: false,
         restoredBy: state.user.uid,
@@ -737,9 +821,9 @@
   /* 중지·해제: 관리자, (부관리자 토글 켜짐). 삭제는 관리자만. */
   function canSuspendRooms() {
     if (state.role === 'admin') return true;
-    if (state.role !== 'subadmin' || !ontalkRole('subadmin')) return false;
+    if (state.role !== 'subadmin') return false;
     /* 「관리자 권한 관리」에서 중지·해제를 끄면 화면에서도 막는다(규칙도 같은 키를 본다). */
-    return adminTabAccessValue('ontalk_suspend', 'subadmin') !== false;
+    return adminTabAccessValue('ontalk_suspend', 'subadmin') === true;
   }
   function canDeleteRooms() { return state.role === 'admin'; }
 
@@ -1138,11 +1222,12 @@
 
   SOP.core = {
     TABS, state, initStore, mergeSettings, settings, tabConf, tabEnabled, featureEnabled, visibleTabs,
-    rank, isStaff, isAdmin, canModerateAuthor, canActOn, roleBadge, avatarHtml,
+    rank, isStaff, isAdmin, canModerateAuthor, canModeratePath, canActOn, roleBadge, avatarHtml,
     myStudentInfo, getRole, getProfile, getUserByStudentId, loadSettings, loadSession, ensureProfile,
     guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod, withTimeout,
     messageTargetsMe, myMessages, markMessageRead,
-    profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
+    profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, loadSignupQueue, setSignupStatus,
+    capOn, capRoleAllowed, CAP_SUBADMIN_ONLY,
     autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers, ensureAdminApproval, adminSelfApprovalPatch,
     adminTabAccessMap, adminTabAccessValue, watchAdminTabAccess, setAdminTabAccess, clearAdminTabAccess, ADMIN_TAB_ROLES,
     suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,

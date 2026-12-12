@@ -22,7 +22,7 @@ window.FIREBASE_CONFIG = {
 
 window.SOP_ENDPOINTS = {
   // 시간표 API(Render) 주소 — 배포 후 채워 주세요. 비어 있으면 안내 문구가 표시됩니다.
-  timetableApiUrl: '',
+  timetableApiUrl: 'https://school-on-platform.onrender.com',
   // 문제 풀이(Padlet) 주소 — 관리자 콘솔 → 설정에서도 바꿀 수 있습니다.
   padletUrl: '',
   defaultSchool: '중계중학교',

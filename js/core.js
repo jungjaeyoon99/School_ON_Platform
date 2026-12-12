@@ -94,6 +94,22 @@
     return state.settings;
   }
 
+  /* ── 감사 기록(운영 기록) ──────────────────────────────────────────────
+     /moderation 은 관리자 전용이다. 규칙은 목록을 필터링할 수 없으므로,
+     관리자가 아닌 사람의 기록은 /moderationStaff 에 같은 모양으로 한 번 더 남긴다.
+     (부관리자는 토글이 켜졌을 때 /moderationStaff 만 읽을 수 있어
+      관리자의 활동 기록은 구조적으로 보이지 않는다) */
+  async function pushAudit(type, path, detail) {
+    if (!isStaff() || !state.user) return;
+    const rec = {
+      type, path, by: state.user.uid, byRole: state.role, at: Date.now(), detail: detail || null,
+    };
+    try { await state.store.db.push('/moderation', rec); } catch (e) { return; }
+    if (state.role !== 'admin') {
+      try { await state.store.db.push('/moderationStaff', rec); } catch (e) { /* 사본 실패는 동작을 막지 않는다 */ }
+    }
+  }
+
   async function setSignupStatus(uid, status, extra) {
     if (!state.user) throw new Error('로그인이 필요합니다.');
     if (!canApproveSignups()) throw new Error('회원가입 승인 권한이 없습니다.');
@@ -108,13 +124,8 @@
     }, status === 'approved' ? { approvedAt: now, approvedBy: state.user.uid, approvedByRole: state.role } : {},
        extra || {});
     await state.store.db.update('/users/' + uid, patch);
-    try {
-      await state.store.db.push('/moderation', {
-        type: status === 'approved' ? 'signupApprove' : 'signupReject',
-        path: 'users/' + uid, by: state.user.uid, byRole: state.role, at: now,
-        detail: { status, reason: (extra && extra.rejectReason) || '' },
-      });
-    } catch (e) { /* 감사 기록 실패가 승인 자체를 막지 않는다 */ }
+    await pushAudit(status === 'approved' ? 'signupApprove' : 'signupReject', 'users/' + uid,
+      { status, reason: (extra && extra.rejectReason) || '' });
     return patch;
   }
 
@@ -532,14 +543,33 @@
       await this.audit('clearTimeout', '/users/' + uid, {});
     },
     async audit(type, path, detail) {
-      try {
-        await state.store.db.push('/moderation', {
-          type, path, by: state.user ? state.user.uid : '', byRole: state.role,
-          at: Date.now(), detail: detail || null,
-        });
-      } catch (e) { /* auditing must never break the action */ }
+      // auditing must never break the action
+      try { await pushAudit(type, path, detail); } catch (e) { /* ignore */ }
     },
   };
+
+  /* ── 건의함 답변 권한 · 운영 기록 열람 권한 ────────────────────────────
+     둘 다 관리자가 켜고 끄는 토글이고, admin 은 항상 켜져 있다. */
+  function suggestionReplyToggles() {
+    const sr = settings().suggestionReply || {};
+    return isObj(sr.roles) ? sr.roles : {};
+  }
+  function canReplySuggestions(roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    if (role === 'subadmin' || role === 'studentcouncil') return suggestionReplyToggles()[role] === true;
+    return false;
+  }
+  function moderationViewOn() {
+    const mv = settings().moderationView || {};
+    return mv.subadmin === true;
+  }
+  function canViewModeration(roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    if (role === 'subadmin') return moderationViewOn();
+    return false;   // 학생회·학생은 항상 불가
+  }
 
   /* ── messages (쪽지) ─────────────────────────────────────────────────── */
   function messageTargetsMe(msg) {
@@ -680,12 +710,7 @@
   }
 
   async function ontalkAudit(type, path, detail) {
-    if (!isStaff()) return;   // 규칙상 감사 기록은 운영진만 쓸 수 있다
-    try {
-      await state.store.db.push('/moderation', {
-        type, path, by: state.user.uid, byRole: state.role, at: Date.now(), detail: detail || null,
-      });
-    } catch (e) { /* 기록 실패가 동작을 막지 않는다 */ }
+    await pushAudit(type, path, detail);   // 규칙상 감사 기록은 운영진만 쓸 수 있다
   }
 
   /* ── ON톡 쓰기 동작 (학생 포털·관리자 콘솔 공용) ─────────────────────── */
@@ -900,6 +925,30 @@
       return true;
     },
 
+    /* 관리자 전용: 방 대화 실시간 열람 (members 가 아니어도 읽을 수 있는 것은 규칙에서 admin 뿐) */
+    watchMessages(roomId, cb, limit) {
+      if (!state.user) return () => {};
+      return state.store.db.watchQuery('/ontalk/messages/' + roomId,
+        { orderByChild: 'at', limitToLast: Number(limit) || 100 }, cb);
+    },
+
+    /* 관리자 전용: 부적절한 메시지 소프트 삭제(되돌리기 가능). 하드 삭제는 규칙에서 거부된다. */
+    async softDeleteMessage(roomId, msgId, restore) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      if (state.role !== 'admin') throw new Error('ON톡 메시지 삭제는 관리자만 할 수 있습니다.');
+      const now = Date.now();
+      if (restore) {
+        await state.store.db.update('/ontalk/messages/' + roomId + '/' + msgId, { deleted: false });
+        await ontalkAudit('restore', 'ontalk/messages/' + roomId + '/' + msgId, { message: 'ON톡 메시지 복구' });
+      } else {
+        await state.store.db.update('/ontalk/messages/' + roomId + '/' + msgId, {
+          deleted: true, deletedBy: state.user.uid, deletedByRole: state.role, deletedAt: now,
+        });
+        await ontalkAudit('ontalkMessageDelete', 'ontalk/messages/' + roomId + '/' + msgId, {});
+      }
+      return true;
+    },
+
     /* 관리자 강제 개설 — 초대·승인 절차를 건너뛰고 바로 active */
     async forceCreate(opts) {
       if (state.role !== 'admin') throw new Error('강제 개설은 관리자만 할 수 있습니다.');
@@ -939,6 +988,51 @@
     },
   };
 
+  /* ── 건의함 답변 (운영진) ─────────────────────────────────────────────
+     답변 권한은 /settings/suggestionReply/roles/{role} 토글로 정해지고(admin 항상),
+     자기보다 높은 역할이 쓴 건의·답변은 건드릴 수 없다. */
+  const suggest = {
+    canReply: canReplySuggestions,
+    replyToggles: suggestionReplyToggles,
+
+    async reply(ownerUid, sid, text, record) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      if (!canReplySuggestions()) throw new Error('건의 답변 권한이 없습니다.');
+      if (!ownerUid || !sid) throw new Error('건의를 찾을 수 없습니다.');
+      const clean = String(text || '').trim().slice(0, 3000);
+      if (!clean) throw new Error('답변 내용을 입력해 주세요.');
+      const targetRole = (record && record.authorRole) || 'user';
+      if (state.role !== 'admin' && rank(state.role) <= rank(targetRole)) {
+        throw new Error('상위 권한이 작성한 건의는 답변할 수 없습니다.');
+      }
+      const existing = record && record.reply;
+      if (existing && state.role !== 'admin' && rank(state.role) <= rank(existing.byRole || 'studentcouncil')) {
+        throw new Error('상위 권한이 작성한 답변은 수정할 수 없습니다.');
+      }
+      const now = Date.now();
+      const reply = {
+        text: clean, byUid: state.user.uid, byName: (state.profile && state.profile.name) || '운영진',
+        byRole: state.role, at: now,
+      };
+      if (existing) reply.editedAt = now;
+      await state.store.db.update('/suggestions/' + ownerUid + '/' + sid, { reply, status: 'answered' });
+      await pushAudit('suggestionReply', 'suggestions/' + ownerUid + '/' + sid, { role: state.role });
+      return reply;
+    },
+
+    async remove(ownerUid, sid, record) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      if (!canReplySuggestions()) throw new Error('건의 관리 권한이 없습니다.');
+      const targetRole = (record && record.authorRole) || 'user';
+      if (state.role !== 'admin' && rank(state.role) <= rank(targetRole)) {
+        throw new Error('상위 권한이 작성한 건의는 삭제할 수 없습니다.');
+      }
+      const path = '/suggestions/' + ownerUid + '/' + sid;
+      await mod.softDelete(path, record);
+      return true;
+    },
+  };
+
   /* ── boot ────────────────────────────────────────────────────────────── */
   function initStore() {
     state.store = SOP.createStore();
@@ -953,6 +1047,7 @@
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
     autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers,
+    suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,
     ontalk, ontalkCfg, loadOntalkSettings, ONTALK_MIN_INVITEES,
     sortBy: U.sortBy,
   };

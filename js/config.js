@@ -72,6 +72,10 @@
         blockedClasses: {},
       },
       annualStudentIdReset: { at: 0, by: '', active: false, year: 0 },
+      // 건의함 답변 권한 (admin 은 항상 가능 · 여기에는 admin 키가 없다)
+      suggestionReply: { roles: { subadmin: false, studentcouncil: false } },
+      // 운영 기록(감사 로그)을 부관리자에게 보여 줄지 — 기본은 꺼짐(관리자만)
+      moderationView: { subadmin: false },
     },
   };
 })(window);

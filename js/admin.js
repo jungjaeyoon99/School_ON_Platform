@@ -19,11 +19,13 @@
   const SECTIONS = [
     { key: 'overview', label: '개요', icon: '📊', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '현황과 최근 활동', render: renderOverview },
     { key: 'approvals', label: '회원가입 승인', icon: '✅', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '가입 신청 승인·거절', render: renderApprovals, gate: () => C.canApproveSignups() },
+    { key: 'suggestions', label: '건의함', icon: '📮', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '건의 확인·답변', render: renderSuggestions, gate: () => C.canReplySuggestions() },
     { key: 'ontalk', label: 'ON톡', icon: '🗨️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '채팅방 승인·중지·삭제', render: renderOntalk, gate: () => C.ontalk.canApprove() },
     { key: 'notices', label: '공지사항', icon: '📢', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '공지 전송·관리', render: renderNotices },
     { key: 'tabs', label: '탭 관리', icon: '🧭', roles: ['admin', 'subadmin'], desc: '탭·기능 켜고 끄기', render: renderTabs },
     { key: 'studentids', label: '학번 관리', icon: '🪪', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '학번 수정·승인', render: renderStudentIds },
     { key: 'access', label: '접근 관리', icon: '🛡️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: 'IP·차단·제한', render: renderAccess },
+    { key: 'audit', label: '운영 기록', icon: '🧾', roles: ['admin', 'subadmin'], desc: '활동·감사 로그 실시간', render: renderAudit, gate: () => C.canViewModeration() },
     { key: 'timetable', label: '시간표 설정', icon: '🗓️', roles: ['admin'], desc: '허용 학교·차단 반', render: renderTimetableSettings },
     { key: 'userlimits', label: '학생별 탭 제한', icon: '🚦', roles: ['admin'], desc: 'UID별 탭 차단', render: renderUserLimits },
     { key: 'messages', label: '쪽지 전송', icon: '✉️', roles: ['admin'], desc: '학번·학년·반으로 쪽지', render: renderMessages },
@@ -68,6 +70,7 @@
       await C.fetchIp();
       C.logAccess('/admin').catch(() => {});
       await C.ontalk.loadSettings().catch(() => {});
+      await C.loadSettings().catch(() => {});
 
       const lock = await C.guard();
       if (lock) { deny(lock.reason ? `이용이 제한되었습니다: ${lock.reason}` : '이용이 제한된 계정입니다.', true); return; }
@@ -134,6 +137,7 @@
   async function goTo(key) {
     const sec = SECTIONS.find((s) => s.key === key) || SECTIONS[0];
     if (!sectionAllowed(sec)) { U.toast('권한이 없습니다.'); return; }
+    stopAuditWatch();
     current = sec.key;
     $$('.side-item').forEach((b) => b.classList.toggle('active', b.dataset.section === sec.key));
     $('#panelTitle').textContent = sec.label;
@@ -916,7 +920,8 @@
   async function renderAccess(host) {
     const [accessRaw, bansRaw, restrictionsRaw] = await Promise.all([
       C.isAdmin() ? store.db.get('/access').catch(() => ({})) : Promise.resolve(null),
-      C.isStaff() ? store.db.get('/bans').catch(() => ({})) : Promise.resolve({}),
+      // 차단 목록은 관리자만 조회할 수 있다(관리자의 차단 기록 보호) — 규칙도 같다.
+      C.isAdmin() ? store.db.get('/bans').catch(() => ({})) : Promise.resolve({}),
       C.isStaff() ? store.db.get('/restrictions').catch(() => ({})) : Promise.resolve({}),
     ]);
     const bans = bansRaw || {};
@@ -961,6 +966,9 @@
       </div>`;
     }
 
+    if (!C.isAdmin()) {
+      html += `<div class="admin-card"><p class="hint">차단 목록과 IP 기록은 관리자만 볼 수 있습니다. 부관리자는 차단 해제만 할 수 있습니다.</p></div>`;
+    }
     // bans — 목록은 관리자만 조회할 수 있습니다 (관리자의 차단 기록 보호).
     const uidBanEntries = Object.keys(bans.uid || {}).map((uid) => ({ uid, ...bans.uid[uid] }));
     const ipBanEntries = Object.keys(bans.ip || {}).map((k) => ({ key: k, ...bans.ip[k] }));
@@ -1168,6 +1176,364 @@
     });
   }
 
+  /* ══ 건의함 (답변 · 역할별 답변 권한) ═══════════════════════════════════ */
+  const SUG_FILTERS = [['all', '전체'], ['open', '답변 대기'], ['answered', '답변 완료'], ['deleted', '삭제됨']];
+  let sugFilter = 'open';
+
+  function sugRoleLock(record) {
+    const authorRole = (record && record.authorRole) || 'user';
+    const reply = record && record.reply;
+    if (S().role === 'admin') return { locked: false, reason: '' };
+    if (C.rank(S().role) <= C.rank(authorRole)) {
+      return { locked: true, reason: `${U.roleLabel(authorRole)} 작성 건의 — 열람만 가능` };
+    }
+    if (reply && C.rank(S().role) <= C.rank(reply.byRole || 'studentcouncil')) {
+      return { locked: true, reason: `${U.roleLabel(reply.byRole || 'studentcouncil')} 답변 — 수정할 수 없음` };
+    }
+    return { locked: false, reason: '' };
+  }
+
+  async function renderSuggestions(host) {
+    await C.loadSettings().catch(() => {});
+    let root = {};
+    try { root = (await store.db.get('/suggestions')) || {}; } catch (e) { root = {}; }
+    const list = [];
+    Object.keys(root || {}).forEach((ownerUid) => {
+      Object.keys(root[ownerUid] || {}).forEach((sid) => {
+        const rec = root[ownerUid][sid];
+        if (rec) list.push(Object.assign({ ownerUid, sid }, rec));
+      });
+    });
+    list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const counts = {
+      all: list.length,
+      open: list.filter((s) => !s.deleted && s.status !== 'answered').length,
+      answered: list.filter((s) => !s.deleted && s.status === 'answered').length,
+      deleted: list.filter((s) => s.deleted).length,
+    };
+    const canReply = C.canReplySuggestions();
+    const isAdmin = S().role === 'admin';
+    const toggles = C.suggestionReplyToggles();
+
+    let html = panelHead('건의함', '학생이 보낸 건의를 확인하고 답변합니다. 답변은 작성자에게만 보입니다.')
+      + `<div class="stat-row">
+        ${stat('전체 건의', String(counts.all), '삭제 포함')}
+        ${stat('답변 대기', String(counts.open), counts.open ? '확인이 필요합니다' : '모두 답변 완료', counts.open ? 'accent' : 'sage')}
+        ${stat('답변 완료', String(counts.answered), '학생에게 표시됨', 'sage')}
+        ${stat('삭제됨', String(counts.deleted), '소프트 삭제', 'lav')}
+      </div>`;
+
+    if (isAdmin) {
+      html += `<div class="admin-card">
+        <h3>건의 답변 권한 (역할별)</h3>
+        <p class="hint">관리자는 항상 답변할 수 있습니다. 부관리자·학생회는 이 스위치를 켰을 때만 답변할 수 있고, 켜지 않은 역할은 건의함 메뉴가 보이지 않습니다. (규칙에서도 거부)</p>
+        <div class="list" style="margin-top:10px;gap:8px">
+          ${[['admin', '관리자', '항상 답변·삭제', true, true],
+             ['subadmin', '부관리자', '켜면 건의를 읽고 답변할 수 있습니다.', toggles.subadmin === true, false],
+             ['studentcouncil', '학생회', '켜면 건의를 읽고 답변할 수 있습니다.', toggles.studentcouncil === true, false]]
+            .map(([role, label, desc, on, fixed]) => `
+            <div class="row-item">
+              <span class="avatar role-${role}">${U.esc(U.initials(label))}</span>
+              <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(label)}</div>
+                <div class="sub">${U.esc(desc)}</div></div>
+              <label class="switch" title="${fixed ? '관리자는 항상 모든 권한이 있습니다.' : ''}">
+                <input type="checkbox" data-sug-role="${role}" ${on ? 'checked' : ''} ${fixed ? 'disabled' : ''} />
+                <span></span>
+              </label>
+            </div>`).join('')}
+        </div>
+        <p class="hint" style="margin-top:10px">상위 역할이 쓴 건의·답변은 낮은 역할이 수정·삭제할 수 없습니다(규칙에서 거부).</p>
+      </div>`;
+    }
+
+    html += `<div class="admin-card">
+      <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        <h3 style="margin:0">건의 목록 <span class="badge">${list.length}</span></h3>
+        <span class="spacer"></span>
+        <input class="input" id="sugSearch" placeholder="제목 · 내용 · 이름" style="max-width:230px" />
+      </div>
+      <div class="pill-row" style="gap:6px;margin-bottom:10px">
+        ${SUG_FILTERS.map(([key, label]) => `<button class="btn btn-sm ${sugFilter === key ? 'btn-primary' : 'btn-ghost'}" type="button" data-sug-filter="${key}">${label} ${counts[key] != null ? `<span class="badge">${counts[key]}</span>` : ''}</button>`).join('')}
+      </div>
+      <div id="sugList" class="list" style="gap:10px"></div>
+    </div>`;
+
+    host.innerHTML = html;
+
+    function draw() {
+      const box = $('#sugList');
+      if (!box) return;
+      const q = String(($('#sugSearch') || {}).value || '').trim().toLowerCase();
+      const filtered = list.filter((s) => {
+        if (sugFilter === 'deleted' ? !s.deleted : s.deleted) return false;
+        if (sugFilter === 'open' && s.status === 'answered') return false;
+        if (sugFilter === 'answered' && s.status !== 'answered') return false;
+        if (!q) return true;
+        return String(s.title || '').toLowerCase().includes(q)
+          || String(s.body || '').toLowerCase().includes(q)
+          || String(s.authorName || '').toLowerCase().includes(q);
+      });
+      if (!filtered.length) { box.innerHTML = empty('📮', '조건에 맞는 건의가 없습니다.'); return; }
+      box.innerHTML = filtered.map((s) => {
+        const lock = sugRoleLock(s);
+        const reply = s.reply;
+        const authorRole = s.authorRole || 'user';
+        return `<article class="admin-card ${s.deleted ? 'is-deleted' : ''}" style="opacity:${s.deleted ? 0.55 : 1};padding:14px 16px">
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+            ${s.status === 'answered' ? '<span class="badge badge-green">답변 완료</span>' : '<span class="badge">답변 대기</span>'}
+            ${s.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
+            ${C.roleBadge(authorRole)}
+            <span class="muted small">${U.esc(s.authorName || '학생')} · ${U.esc(U.rel(s.createdAt))}</span>
+            <span class="spacer"></span>
+            ${lock.locked ? `<span class="badge badge-lav" title="계층 보호">🔒 ${U.esc(lock.reason)}</span>` : ''}
+          </div>
+          <h4 style="font-size:14.5px;margin-top:8px">${U.esc(s.title || '')}</h4>
+          <p class="muted" style="font-size:13px;white-space:pre-wrap;margin-top:5px">${U.esc(s.body || '')}</p>
+          ${reply ? `<div style="margin-top:10px;padding:10px 12px;border-radius:12px;background:color-mix(in srgb, var(--sage) 45%, transparent)">
+            <div class="small" style="font-weight:750;color:var(--deep-green)">↳ ${U.esc(reply.byName || U.roleLabel(reply.byRole || 'studentcouncil'))} · ${U.esc(U.roleLabel(reply.byRole || 'studentcouncil'))} · ${U.esc(U.rel(reply.at))}</div>
+            <div style="font-size:13px;white-space:pre-wrap;margin-top:4px">${U.esc(reply.text || '')}</div>
+          </div>` : ''}
+          <div class="row" style="gap:6px;margin-top:10px;flex-wrap:wrap">
+            ${!s.deleted && !lock.locked && canReply
+              ? `<button class="btn btn-sm btn-primary" type="button" data-sug-reply="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">${reply ? '답변 수정' : '답변 작성'}</button>` : ''}
+            ${!s.deleted && !lock.locked && canReply
+              ? `<button class="btn btn-sm btn-danger" type="button" data-sug-del="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">삭제</button>` : ''}
+            ${s.deleted && isAdmin
+              ? `<button class="btn btn-sm btn-ghost" type="button" data-sug-restore="${U.escAttr(s.ownerUid)}|${U.escAttr(s.sid)}">복구</button>` : ''}
+          </div>
+        </article>`;
+      }).join('');
+
+      $$('[data-sug-reply]', box).forEach((btn) => {
+        btn.onclick = () => {
+          const [ownerUid, sid] = btn.dataset.sugReply.split('|');
+          const rec = list.find((x) => x.ownerUid === ownerUid && x.sid === sid) || {};
+          openSugReply(ownerUid, sid, rec);
+        };
+      });
+      $$('[data-sug-del]', box).forEach((btn) => {
+        btn.onclick = async () => {
+          const [ownerUid, sid] = btn.dataset.sugDel.split('|');
+          const rec = list.find((x) => x.ownerUid === ownerUid && x.sid === sid) || {};
+          const ok = await U.confirmDialog({
+            title: '건의를 삭제할까요?',
+            message: '삭제해도 내용은 보존되고, 관리자는 나중에 복구할 수 있습니다.',
+            confirmText: '삭제', danger: true,
+          });
+          if (!ok) return;
+          try {
+            await C.suggest.remove(ownerUid, sid, rec);
+            U.toast('건의를 삭제했습니다.', 'ok');
+            goTo('suggestions');
+          } catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+      });
+      $$('[data-sug-restore]', box).forEach((btn) => {
+        btn.onclick = async () => {
+          const [ownerUid, sid] = btn.dataset.sugRestore.split('|');
+          const rec = list.find((x) => x.ownerUid === ownerUid && x.sid === sid) || {};
+          try {
+            await C.mod.restore('/suggestions/' + ownerUid + '/' + sid, rec);
+            U.toast('건의를 복구했습니다.', 'ok');
+            goTo('suggestions');
+          } catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+      });
+    }
+
+    function openSugReply(ownerUid, sid, rec) {
+      const existing = rec.reply || null;
+      U.modal({
+        title: existing ? '답변 수정' : '건의 답변',
+        body: `<p class="muted small" style="margin-bottom:10px">${U.esc(rec.title || '')}<br/>답변은 <strong>건의한 학생에게만</strong> 보입니다.</p>
+          <div class="form-grid">
+            <div class="field"><label>답변 *</label>
+              <textarea class="textarea" id="sugReplyText" maxlength="3000" placeholder="예: 다음 주부터 도서관 열람실을 8시까지 연장합니다.">${U.esc((existing && existing.text) || '')}</textarea></div>
+            <p class="form-error" id="sugReplyErr"></p>
+          </div>`,
+        actions: [
+          { label: '취소', className: 'btn-ghost' },
+          {
+            label: existing ? '수정 저장' : '답변 보내기', className: 'btn-primary', close: false,
+            onClick: async (box, close) => {
+              const text = box.querySelector('#sugReplyText').value.trim();
+              const err = box.querySelector('#sugReplyErr');
+              if (!text) { err.textContent = '답변 내용을 입력해 주세요.'; return false; }
+              try {
+                await C.suggest.reply(ownerUid, sid, text, rec);
+                close();
+                U.toast(existing ? '답변을 수정했습니다.' : '답변을 보냈습니다.', 'ok');
+                goTo('suggestions');
+              } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+            },
+          },
+        ],
+      });
+    }
+
+    draw();
+    const search = $('#sugSearch');
+    if (search) search.oninput = draw;
+    $$('[data-sug-filter]', host).forEach((btn) => {
+      btn.onclick = () => { sugFilter = btn.dataset.sugFilter; goTo('suggestions'); };
+    });
+    $$('[data-sug-role]', host).forEach((input) => {
+      if (input.disabled) return;
+      input.onchange = async () => {
+        const role = input.dataset.sugRole;
+        const next = input.checked;
+        try {
+          await store.db.set('/settings/suggestionReply/roles/' + role, next);
+          await C.loadSettings();
+          buildNav();
+          U.toast(next ? `${U.roleLabel(role)} 건의 답변 권한을 켰습니다.` : `${U.roleLabel(role)} 건의 답변 권한을 껐습니다.`, 'ok');
+          goTo('suggestions');
+        } catch (e) { input.checked = !next; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  /* ══ 운영 기록 (감사 로그 실시간) ═══════════════════════════════════════ */
+  const AUDIT_LABELS = {
+    signupApprove: '가입 승인', signupReject: '가입 거절', softDelete: '소프트 삭제', restore: '복구',
+    timeout: '이용 제한', banUid: '계정 차단', banIp: 'IP 차단', unbanUid: '차단 해제', unbanIp: 'IP 차단 해제',
+    clearTimeout: '제한 해제', ontalkRoomCreate: 'ON톡 개설', ontalkRoomApprove: 'ON톡 승인',
+    ontalkRoomReject: 'ON톡 거절', ontalkRoomSuspend: 'ON톡 중지', ontalkRoomResume: 'ON톡 해제',
+    ontalkRoomDelete: 'ON톡 삭제', ontalkRoomTimeout: 'ON톡 타임아웃', ontalkRoomForceCreate: 'ON톡 강제 개설',
+    ontalkRestrict: 'ON톡 이용 제한', ontalkUnrestrict: 'ON톡 제한 해제', ontalkMessageDelete: 'ON톡 메시지 삭제',
+    suggestionReply: '건의 답변',
+  };
+  const AUDIT_FILTERS = [['all', '전체'], ['ontalk', 'ON톡'], ['suggest', '건의'], ['account', '계정·차단'], ['content', '글·삭제']];
+  let auditFilter = 'all';
+  let auditOff = null;
+  let auditRows = [];
+
+  function stopAuditWatch() {
+    if (typeof auditOff === 'function') { try { auditOff(); } catch (e) {} }
+    auditOff = null;
+  }
+
+  function auditKind(type) {
+    const t = String(type || '');
+    if (t.startsWith('ontalk')) return 'ontalk';
+    if (t === 'suggestionReply') return 'suggest';
+    if (/^(signup|ban|unban|timeout|clearTimeout)/.test(t)) return 'account';
+    return 'content';
+  }
+
+  async function renderAudit(host) {
+    await C.loadSettings().catch(() => {});
+    const isAdmin = C.isAdmin();
+    const canView = C.canViewModeration();
+    if (!canView) { host.innerHTML = empty('🔒', '운영 기록을 볼 권한이 없습니다.'); return; }
+    const toggled = C.moderationViewOn();
+    const source = isAdmin ? '/moderation' : '/moderationStaff';
+
+    host.innerHTML = panelHead('운영 기록', isAdmin
+      ? '모든 운영 활동을 실시간으로 봅니다. (관리자 전용)'
+      : '관리자가 허용한 범위의 기록만 실시간으로 봅니다.')
+      + (isAdmin ? `<div class="admin-card">
+        <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap">
+          <div class="grow">
+            <div style="font-weight:750;font-size:14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              🧾 부관리자 열람 허용 <span class="badge ${toggled ? 'badge-green' : ''}" id="mvState">${toggled ? '켜짐 · 부관리자 열람 가능' : '꺼짐 · 관리자만 열람'}</span>
+            </div>
+            <div class="hint" style="margin-top:4px">켜면 부관리자도 <strong>관리자가 아닌 사람의</strong> 운영 기록을 볼 수 있습니다. 관리자의 활동 기록은 켜져 있어도 보이지 않습니다(규칙에서 차단). 학생회는 항상 볼 수 없습니다.</div>
+          </div>
+          <label class="switch" title="부관리자 운영 기록 열람">
+            <input type="checkbox" data-mv-sub aria-label="부관리자 운영 기록 열람" ${toggled ? 'checked' : ''} />
+            <span></span>
+          </label>
+        </div>
+      </div>` : `<div class="admin-card"><p class="hint">부관리자에게는 <strong>관리자가 아닌 사람의 기록</strong>만 표시됩니다. 관리자 활동 기록은 볼 수 없습니다.</p></div>`)
+      + `<div class="admin-card">
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+          <h3 style="margin:0">활동 기록 <span class="badge" id="auditCount">0</span></h3>
+          <span class="badge badge-green">● 실시간</span>
+          <span class="spacer"></span>
+          <select class="select" id="auditLimit" style="max-width:130px">
+            <option value="50">최근 50</option>
+            <option value="100">최근 100</option>
+            <option value="200" selected>최근 200</option>
+          </select>
+        </div>
+        <div class="pill-row" style="gap:6px;margin-bottom:10px">
+          ${AUDIT_FILTERS.map(([key, label]) => `<button class="btn btn-sm ${auditFilter === key ? 'btn-primary' : 'btn-ghost'}" type="button" data-audit-filter="${key}">${label}</button>`).join('')}
+        </div>
+        <div id="auditList"></div>
+      </div>`;
+
+    function drawRows() {
+      const box = $('#auditList');
+      const countEl = $('#auditCount');
+      if (!box) return;
+      const rows = auditRows.filter((r) => auditFilter === 'all' || auditKind(r.type) === auditFilter);
+      if (countEl) countEl.textContent = String(rows.length);
+      if (!rows.length) { box.innerHTML = empty('🧾', '표시할 기록이 없습니다. 운영 작업이 일어나면 실시간으로 나타납니다.'); return; }
+      box.innerHTML = `<div class="table-wrap"><table class="table log-table"><thead><tr>
+        <th>시각</th><th>작업</th><th>사용자</th><th>대상</th><th>내용</th>
+      </tr></thead><tbody>
+        ${rows.map((r) => {
+          const uid = r.by || '';
+          const name = (allUsers[uid] && allUsers[uid].name) || (S().user && uid === S().user.uid ? (S().profile && S().profile.name) : '') || String(uid).slice(0, 8);
+          const role = r.byRole || roleOf(uid);
+          const detail = r.detail && typeof r.detail === 'object'
+            ? Object.keys(r.detail).map((k) => `${k}: ${String(r.detail[k]).slice(0, 40)}`).join(' · ')
+            : (r.detail ? String(r.detail) : '');
+          return `<tr>
+            <td class="nowrap">${U.esc(U.fmtDateTime(r.at))}</td>
+            <td><span class="badge">${U.esc(AUDIT_LABELS[r.type] || r.type || '기타')}</span></td>
+            <td>${U.esc(name)} ${C.roleBadge(role)}</td>
+            <td class="mono" style="font-size:11.5px">${U.esc(r.path || '')}</td>
+            <td style="font-size:12px">${U.esc(detail)}</td>
+          </tr>`;
+        }).join('')}
+      </tbody></table></div>`;
+    }
+
+    function subscribe() {
+      stopAuditWatch();
+      const limit = Number(($('#auditLimit') || {}).value || 200);
+      const paint = (rows) => { auditRows = (rows || []).slice().sort((a, b) => (b.at || 0) - (a.at || 0)); drawRows(); };
+      try {
+        auditOff = store.db.watchQuery(source, { orderByChild: 'at', limitToLast: limit }, paint);
+      } catch (e) {
+        $('#auditList').innerHTML = empty('⚠️', '운영 기록을 불러오지 못했습니다.');
+      }
+    }
+
+    drawRows();
+    subscribe();
+    const limitSel = $('#auditLimit');
+    if (limitSel) limitSel.onchange = subscribe;
+    $$('[data-audit-filter]', host).forEach((btn) => {
+      btn.onclick = () => {
+        auditFilter = btn.dataset.auditFilter;
+        $$('[data-audit-filter]', host).forEach((b) => b.classList.toggle('btn-primary', b === btn));
+        $$('[data-audit-filter]', host).forEach((b) => b.classList.toggle('btn-ghost', b !== btn));
+        drawRows();
+      };
+    });
+    const mvInput = $('[data-mv-sub]', host);
+    if (mvInput) {
+      mvInput.onchange = async () => {
+        const next = mvInput.checked;
+        mvInput.disabled = true;
+        try {
+          await store.db.set('/settings/moderationView/subadmin', next);
+          await C.loadSettings();
+          buildNav();
+          U.toast(next ? '부관리자 운영 기록 열람을 켰습니다.' : '부관리자 운영 기록 열람을 껐습니다.', 'ok');
+          goTo('audit');
+        } catch (e) {
+          mvInput.checked = !next;
+          mvInput.disabled = false;
+          U.toast(SOP.friendlyError(e));
+        }
+      };
+    }
+  }
+
   /* ══ ON톡 (승인제 메신저) ══════════════════════════════════════════════ */
   const otNames = new Map();
   let otFilter = 'all';
@@ -1177,6 +1543,9 @@
     const cls = st === 'active' ? 'badge-green' : st === 'pending' ? 'badge-accent' : 'badge-danger';
     return `<span class="badge ${cls}">${U.esc(C.ontalk.STATUS_LABEL[st] || st)}</span>`;
   }
+  /* 계층 보호: 관리자가 만든 방은 관리자만 손볈 수 있다 (규칙과 같은 경계) */
+  function otAdminRoom(room) { return (room && room.createdByRole) === 'admin'; }
+  function otCanTouch(room) { return S().role === 'admin' || !otAdminRoom(room); }
   async function otNameFor(uid) {
     if (!uid) return '—';
     if (otNames.has(uid)) return otNames.get(uid);
@@ -1243,8 +1612,10 @@
                 <div class="sub">초대 수락 ${accepted}/${need}${declined ? ` · 거절 ${declined}` : ''} · 신청 ${U.esc(U.fmtDateTime(r.createdAt))}</div>
               </div>
               <div class="row" style="gap:6px">
-                <button class="btn btn-sm btn-primary" type="button" data-ot-approve="${U.escAttr(r.id)}">승인</button>
-                <button class="btn btn-sm btn-ghost" type="button" data-ot-reject="${U.escAttr(r.id)}">거절</button>
+                ${otCanTouch(r)
+                  ? `<button class="btn btn-sm btn-primary" type="button" data-ot-approve="${U.escAttr(r.id)}">승인</button>
+                     <button class="btn btn-sm btn-ghost" type="button" data-ot-reject="${U.escAttr(r.id)}">거절</button>`
+                  : '<span class="badge badge-lav">🔒 관리자 개설 — 관리자만 처리</span>'}
               </div>
             </div>`;
           }).join('')}
@@ -1392,9 +1763,10 @@
             <td>${U.esc(U.fmtDate(r.createdAt))}</td>
             <td>${U.esc(r.names && r.names[r.createdBy] ? r.names[r.createdBy] : (r.createdByName || String(r.createdBy || '').slice(0, 8)))}</td>
             <td style="white-space:nowrap">
-              ${canSuspend ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-timeout="${U.escAttr(r.id)}">타임아웃</button>` : ''}
-              ${canSuspend && (st === 'active' || st === 'pending') ? `<button class="btn btn-sm btn-danger" type="button" data-ot-suspend="${U.escAttr(r.id)}">중지</button>` : ''}
-              ${canSuspend && st === 'suspended' ? `<button class="btn btn-sm btn-primary" type="button" data-ot-resume="${U.escAttr(r.id)}">해제</button>` : ''}
+              ${isAdmin ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-view="${U.escAttr(r.id)}">보기</button>` : ''}
+              ${canSuspend && otCanTouch(r) ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-timeout="${U.escAttr(r.id)}">타임아웃</button>` : ''}
+              ${canSuspend && otCanTouch(r) && (st === 'active' || st === 'pending') ? `<button class="btn btn-sm btn-danger" type="button" data-ot-suspend="${U.escAttr(r.id)}">중지</button>` : ''}
+              ${canSuspend && otCanTouch(r) && st === 'suspended' ? `<button class="btn btn-sm btn-primary" type="button" data-ot-resume="${U.escAttr(r.id)}">해제</button>` : ''}
               ${canDelete && st !== 'deleted' ? `<button class="btn btn-sm btn-danger" type="button" data-ot-delete="${U.escAttr(r.id)}">삭제</button>` : ''}
             </td>
           </tr>`;
@@ -1405,6 +1777,12 @@
       $$('[data-ot-resume]', box).forEach((btn) => { btn.onclick = () => otReasonDialog('resume', btn.dataset.otResume, host); });
       $$('[data-ot-delete]', box).forEach((btn) => { btn.onclick = () => otReasonDialog('delete', btn.dataset.otDelete, host); });
       $$('[data-ot-timeout]', box).forEach((btn) => { btn.onclick = () => otTimeoutDialog(btn.dataset.otTimeout, host); });
+      $$('[data-ot-view]', box).forEach((btn) => {
+        btn.onclick = () => {
+          const room = rooms.find((r) => r.id === btn.dataset.otView) || {};
+          openRoomViewer(room);
+        };
+      });
     }
     drawRooms();
     const searchInput = $('#otRoomSearch');
@@ -1423,6 +1801,7 @@
       btn.onclick = async () => {
         const id = btn.dataset.otApprove;
         const room = rooms.find((r) => r.id === id) || {};
+        if (!otCanTouch(room)) { U.toast('관리자가 만든 채팅방은 관리자만 처리할 수 있습니다.'); return; }
         const invites = room.invites || {};
         const need = Number((room.counts || {}).invites) || Object.keys(invites).length;
         const accepted = Object.keys(invites).filter((u) => invites[u].status === 'accepted').length;
@@ -1446,6 +1825,7 @@
       btn.onclick = () => {
         const id = btn.dataset.otReject;
         const room = rooms.find((r) => r.id === id) || {};
+        if (!otCanTouch(room)) { U.toast('관리자가 만든 채팅방은 관리자만 처리할 수 있습니다.'); return; }
         U.modal({
           title: `개설 거절 · ${room.name || '채팅방'}`,
           body: `<p class="muted small" style="margin-bottom:10px">거절하면 개설자와 초대받은 사람에게 사유가 보입니다.</p>
@@ -1614,6 +1994,142 @@
         } catch (e) { make.disabled = false; U.toast(SOP.friendlyError(e)); }
       };
     }
+  }
+
+  /* ── 관리자 전용: 방 대화 실시간 열람 + 메시지 삭제 · 발신자 제한 ────────
+     '보기'는 관리자에게만 보이고(화면), members 가 아닌 관리자도 읽는 것은 규칙에서
+     admin 뿐이다. 삭제는 소프트 삭제만 가능하다(하드 삭제는 규칙이 거부). */
+  function openRoomViewer(room) {
+    if (S().role !== 'admin') { U.toast('대화 열람은 관리자만 할 수 있습니다.'); return; }
+    const roomId = room.id;
+    let off = null;
+    const body = `<div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
+        ${otStatusBadge(otStatus(room))}
+        <span class="badge badge-green" title="새 메시지가 바로 반영됩니다">● 실시간</span>
+        <span class="muted small">${otMembersText(room)}</span>
+      </div>
+      <div id="otvList" style="max-height:54vh;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:2px"></div>
+      <p class="hint" style="margin-top:10px">메시지 삭제는 <strong>소프트 삭제</strong>(내용 보존, 복구 가능)이며, 발신자를 차단·시간 제한할 수 있습니다. 학생회·부관리자에게는 이 화면이 없습니다.</p>`;
+    const m = U.modal({
+      title: `대화 열람 · ${room.name || '채팅방'}`,
+      body, wide: true,
+      actions: [{ label: '닫기', className: 'btn-ghost' }],
+    });
+    const listEl = () => m.box.querySelector('#otvList');
+
+    function roleOfSender(uid) {
+      return allRoles[uid] || (uid === (S().user && S().user.uid) ? S().role : 'user');
+    }
+
+    function drawMsgs(msgs) {
+      const box = listEl();
+      if (!box) return;
+      const rows = (msgs || []).filter(Boolean);
+      if (!rows.length) { box.innerHTML = empty('🗨️', '아직 메시지가 없습니다.'); return; }
+      box.innerHTML = rows.map((msg) => {
+        const senderRole = roleOfSender(msg.uid);
+        const deleted = msg.deleted === true;
+        const canModerateSender = C.canActOn(senderRole, 'timeout') && msg.uid !== (S().user && S().user.uid);
+        return `<div class="row-item" style="align-items:flex-start;gap:10px;padding:10px 12px;${deleted ? 'opacity:.55' : ''}">
+          <div class="grow" style="min-width:0">
+            <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <strong style="font-size:12.8px">${U.esc(msg.name || String(msg.uid || '').slice(0, 8))}</strong>
+              ${C.roleBadge(msg.role || senderRole)}
+              <span class="muted small">${U.esc(U.fmtDateTime(msg.at))}</span>
+              ${deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
+            </div>
+            <div style="font-size:13px;white-space:pre-wrap;margin-top:4px;${deleted ? 'text-decoration:line-through' : ''}">${U.esc(msg.text || '')}</div>
+            ${deleted && msg.deletedBy ? `<div class="muted small" style="font-size:11px;margin-top:2px">삭제: ${U.esc(String(msg.deletedBy).slice(0, 8))} · ${U.esc(U.rel(msg.deletedAt))}</div>` : ''}
+          </div>
+          <div class="row" style="gap:4px;flex-wrap:wrap;justify-content:flex-end">
+            ${deleted
+              ? `<button class="btn btn-sm btn-ghost" type="button" data-otv-restore="${U.escAttr(msg.key)}">복구</button>`
+              : `<button class="btn btn-sm btn-danger" type="button" data-otv-del="${U.escAttr(msg.key)}">삭제</button>`}
+            ${!deleted && canModerateSender ? `<button class="btn btn-sm btn-ghost" type="button" data-otv-limit="${U.escAttr(msg.uid)}">발신자 제한</button>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+
+      $$('[data-otv-del]', box).forEach((btn) => {
+        btn.onclick = async () => {
+          const ok = await U.confirmDialog({
+            title: '메시지를 삭제할까요?',
+            message: '내용은 보존되고 화면에서만 숨김 처리됩니다. 나중에 복구할 수 있습니다.',
+            confirmText: '삭제', danger: true,
+          });
+          if (!ok) return;
+          try { await C.ontalk.softDeleteMessage(roomId, btn.dataset.otvDel); U.toast('메시지를 삭제했습니다.', 'ok'); }
+          catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+      });
+      $$('[data-otv-restore]', box).forEach((btn) => {
+        btn.onclick = async () => {
+          try { await C.ontalk.softDeleteMessage(roomId, btn.dataset.otvRestore, true); U.toast('메시지를 복구했습니다.', 'ok'); }
+          catch (e) { U.toast(SOP.friendlyError(e)); }
+        };
+      });
+      $$('[data-otv-limit]', box).forEach((btn) => {
+        btn.onclick = () => openSenderLimit(btn.dataset.otvLimit, rows);
+      });
+    }
+
+    function openSenderLimit(uid, rows) {
+      const senderRole = roleOfSender(uid);
+      const name = (rows.find((r) => r.uid === uid) || {}).name || String(uid).slice(0, 8);
+      U.modal({
+        title: `발신자 제한 · ${name}`,
+        body: `<p class="muted small" style="margin-bottom:10px">차단하면 로그인·ON톡 이용이 막히고, 시간 제한은 정해진 시간 동안만 막힙니다.</p>
+          <div class="form-grid">
+            <div class="field"><label>종류</label>
+              <select class="select" id="otvLimitKind">
+                <option value="timeout">시간 제한 (이용 제한)</option>
+                <option value="ban">차단</option>
+              </select></div>
+            <div class="field"><label>기간</label>
+              <select class="select" id="otvLimitMin">
+                <option value="10">10분</option><option value="30" selected>30분</option>
+                <option value="60">1시간</option><option value="360">6시간</option>
+                <option value="1440">24시간</option><option value="0">영구 차단 (기간 없음)</option>
+              </select></div>
+            <div class="field"><label>사유 *</label><input class="input" id="otvLimitReason" maxlength="120" placeholder="예: 부적절한 말" /></div>
+            <p class="form-error" id="otvLimitErr"></p>
+          </div>`,
+        actions: [
+          { label: '취소', className: 'btn-ghost' },
+          { label: '적용', className: 'btn-primary', close: false, onClick: async (box, close) => {
+            const kind = box.querySelector('#otvLimitKind').value;
+            const minutes = Number(box.querySelector('#otvLimitMin').value);
+            const reason = box.querySelector('#otvLimitReason').value.trim();
+            const err = box.querySelector('#otvLimitErr');
+            if (!reason) { err.textContent = '사유를 입력해 주세요.'; return false; }
+            try {
+              if (kind === 'ban') await C.mod.banUid(uid, minutes, reason, senderRole);
+              else await C.mod.timeout(uid, minutes || 30, reason, senderRole);
+              close(); U.toast(kind === 'ban' ? '발신자를 차단했습니다.' : '발신자를 제한했습니다.', 'ok');
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
+          } },
+        ],
+      });
+    }
+
+    try {
+      off = C.ontalk.watchMessages(roomId, (msgs) => {
+        const list = (msgs || []).map((x) => ({ key: x.key, ...x }));
+        drawMsgs(list);
+      }, 100);
+    } catch (e) {
+      const box = listEl();
+      if (box) box.innerHTML = empty('⚠️', '대화를 불러오지 못했습니다.');
+    }
+    // 모달이 닫히면 구독을 해지한다(닫기 버튼·배경 클릭·ESC 모두).
+    const observer = new MutationObserver(() => {
+      if (!document.body.contains(m.box)) {
+        observer.disconnect();
+        if (typeof off === 'function') { try { off(); } catch (e) {} }
+        off = null;
+      }
+    });
+    observer.observe(document.body, { childList: true });
   }
 
   function otReasonDialog(kind, roomId, host) {

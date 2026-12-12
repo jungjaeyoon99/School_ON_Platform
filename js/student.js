@@ -1358,7 +1358,7 @@
           <h3 style="font-size:15.5px;margin-top:8px">${U.esc(s.title || '')}</h3>
           <p class="muted" style="font-size:13.5px;white-space:pre-wrap;margin-top:6px">${U.esc(s.body || '')}</p>
           ${s.reply ? `<div style="margin-top:12px;padding:12px 14px;border-radius:14px;background:color-mix(in srgb, var(--sage) 55%, transparent)">
-            <div class="small" style="font-weight:750;color:var(--deep-green)">↳ ${U.esc(s.reply.byName || '학생회')} · ${U.roleLabel(s.reply.byRole || 'studentcouncil')}</div>
+            <div class="small" style="font-weight:750;color:var(--deep-green)">↳ ${U.esc(s.reply.byName || U.roleLabel(s.reply.byRole || 'studentcouncil'))} · ${U.roleLabel(s.reply.byRole || 'studentcouncil')}${s.reply.at ? ` · ${U.esc(U.rel(s.reply.at))}` : ''}</div>
             <div style="font-size:13.5px;white-space:pre-wrap;margin-top:5px">${U.esc(s.reply.text || '')}</div>
           </div>` : ''}
         </article>`).join('');

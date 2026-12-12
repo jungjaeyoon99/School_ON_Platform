@@ -20,6 +20,7 @@
   let booted = false;
   let screenTimer = null;
   let approvalUnsub = null;
+  let ttUnsub = null;
 
   const S = () => C.state;
 
@@ -418,6 +419,21 @@
     startScreenTime();
     if (S().profile && !S().profile.studentId) openProfileSetup();
     maybeAnnualReset();
+    startTimetableWatch();
+    /* 사이트를 열었을 때 조용히 한 번 — 오래됐거나 오늘 기준 시각을 지났으면 RTDB 를 채운다. */
+    C.maybeAutoTimetableSync()
+      .then((result) => { if (result && result.updated) { ttCache = { 0: null, 1: null }; renderTab(currentTab); } })
+      .catch(() => {});
+  }
+
+  /* RTDB `/timetable` 이 바뀌면(관리자 수정·다른 사람 동기화) 보고 있는 화면만 다시 그린다. */
+  function startTimetableWatch() {
+    if (ttUnsub) return;
+    ttUnsub = C.watchTimetable(() => {
+      ttCache = { 0: null, 1: null };
+      if (currentTab === 'timetable') renderTimetable();
+      else if (currentTab === 'home') renderHomeTimetable();
+    });
   }
 
   /* ══ 승인 대기 / 거절 화면 ═════════════════════════════════════════════ */
@@ -521,6 +537,8 @@
     otv.room = null;
     stopApprovalWatch();
     hideApprovalScreen();
+    if (ttUnsub) { try { ttUnsub(); } catch (e) {} ttUnsub = null; }
+    ttCache = { 0: null, 1: null };
     chatStarted = false;
     if (screenTimer) { clearInterval(screenTimer); screenTimer = null; }
     if (C.screenTime && C.screenTime.stop) C.screenTime.stop();
@@ -615,6 +633,11 @@
       if (location.hash !== '#' + key) history.replaceState(null, '', '#' + key);
     }
     renderTab(key);
+    if (key === 'timetable') {
+      C.maybeAutoTimetableSync()
+        .then((result) => { if (result && result.updated) { ttCache = { 0: null, 1: null }; renderTimetable(); } })
+        .catch(() => {});
+    }
     if (!opts || !opts.keepScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
   }
   function firstEnabledTab() {
@@ -926,7 +949,9 @@
     if (currentTab === 'home') renderHome();
   }
 
-  /* ══ timetable ═══════════════════════════════════════════════════════ */
+  /* ══ timetable ═══════════════════════════════════════════════════════
+     Render 를 직접 부르지 않는다 — Firebase RTDB `/timetable` 스냅숏을 읽는다.
+     Render 는 따로 `/api/timetable/sync` 로 그 스냅숏을 채운다(쿨다운 3분). */
   async function getTimetable(week, info) {
     info = info || C.myStudentInfo();
     if (!info) throw new Error('no-student-id');
@@ -937,28 +962,24 @@
     const school = settings.schoolName || cfg.defaultSchool;
     if (allowed && Object.keys(allowed).length && !allowed[school]) throw new Error('school-blocked');
 
-    if (ttCache[week]) return ttCache[week];
-    let saved = null;
-    try {
-      const raw = sessionStorage.getItem(`sop.tt.${week}`);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Date.now() - parsed.at < 10 * 60 * 1000) saved = parsed.data;
-      }
-    } catch (e) {}
-    if (saved) { ttCache[week] = saved; return saved; }
+    const snapshot = await C.loadTimetableSnapshot();
+    if (!snapshot) throw new Error('no-data');
+    const schedule = C.classSchedule(snapshot, week, info.grade, info.classNum);
+    if (!schedule) throw new Error(week === 1 ? 'no-next-week' : 'no-class');
 
-    if (!cfg.timetableApiUrl) throw new Error('no-api');
-    const url = `${cfg.timetableApiUrl}/api/timetable?school_name=${encodeURIComponent(school)}&grade=${info.grade}&class_num=${info.classNum}&week=${week}`;
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!res.ok) {
-      let detail = '';
-      try { const j = await res.json(); detail = j.detail || ''; } catch (e) {}
-      throw new Error(detail || `api-${res.status}`);
-    }
-    const data = await res.json();
+    const updatedAt = C.timetableUpdatedAt(snapshot);
+    if (ttCache[week] && ttCache[week].updatedAt === updatedAt) return ttCache[week];
+    const data = {
+      school_name: snapshot.schoolName || school,
+      grade: info.grade,
+      class_num: info.classNum,
+      week,
+      updatedAt,
+      manualEdited: snapshot.manualEdited === true,
+      homeroom: C.classHomeroom(snapshot, week, info.grade, info.classNum),
+      schedule,
+    };
     ttCache[week] = data;
-    try { sessionStorage.setItem(`sop.tt.${week}`, JSON.stringify({ at: Date.now(), data })); } catch (e) {}
     return data;
   }
 
@@ -971,9 +992,53 @@
     if (msg === 'no-student-id') return emptyBox('🪪', '학번을 먼저 등록해 주세요.');
     if (msg === 'class-blocked') return emptyBox('🚫', '이 반의 시간표 조회가 관리자에 의해 제한되었습니다.');
     if (msg === 'school-blocked') return emptyBox('🏫', '이 학교는 시간표 조회 허용 목록에 없습니다. 관리자에게 문의해 주세요.');
+    if (msg === 'no-next-week') {
+      return `<div class="empty"><span class="big">🗓️</span><strong>다음 주 시간표가 아직 없습니다.</strong>
+        <p style="margin-top:8px">컴시간에 다음 주 시간표가 올라오면 자동으로 표시됩니다.</p>
+        <button class="btn btn-sm btn-ghost" style="margin-top:12px" type="button" data-tt-sync>데이터 가져오기</button></div>`;
+    }
+    if (msg === 'no-data' || msg === 'no-class') {
+      return `<div class="empty"><span class="big">🗓️</span><strong>아직 시간표가 준비되지 않았습니다.</strong>
+        <p style="margin-top:8px">관리자가 데이터를 가져오면 모든 학생 화면에 바로 표시됩니다.</p>
+        <button class="btn btn-sm btn-ghost" style="margin-top:12px" type="button" data-tt-sync>데이터 가져오기</button></div>`;
+    }
     return `<div class="empty"><span class="big">⚠️</span><strong>시간표를 불러오지 못했습니다.</strong>
       <p style="margin-top:8px">${U.esc(msg || '잠시 후 다시 시도해 주세요.')}</p>
-      <button class="btn btn-sm btn-ghost" style="margin-top:12px" type="button" onclick="location.reload()">다시 시도</button></div>`;
+      <button class="btn btn-sm btn-ghost" style="margin-top:12px" type="button" data-tt-sync>다시 시도</button></div>`;
+  }
+
+  async function onTimetableRefresh(btn) {
+    const target = btn || $('#ttRefreshBtn');
+    const cd = C.timetableCooldown();
+    if (cd.blocked) {
+      U.toast(`방금 갱신했습니다. ${C.formatWait(cd.remainingSec)} 뒤에 다시 시도할 수 있어요.`);
+      return;
+    }
+    if (target) { target.disabled = true; target.textContent = '가져오는 중…'; }
+    try {
+      const result = await C.requestTimetableSync({ manual: true });
+      if (result.reason === 'no-api') U.toast('시간표 API 주소가 설정되지 않았습니다.');
+      else if (!result.ok) U.toast(result.detail || '시간표를 가져오지 못했습니다.');
+      else if (result.updated) { U.toast('최신 시간표로 갱신했습니다.', 'ok'); }
+      else if (result.skipped && result.remainingSec) U.toast(`방금 갱신했습니다. ${C.formatWait(result.remainingSec)} 뒤에 다시 시도할 수 있어요.`);
+      else if (result.busy) U.toast('다른 사람이 갱신 중입니다. 잠시 뒤 자동으로 표시됩니다.');
+      else U.toast('이미 최신 시간표입니다.', 'ok');
+      ttCache = { 0: null, 1: null };
+      await C.loadTimetableSnapshot({ force: true }).catch(() => null);
+      renderTimetable();
+    } finally {
+      if (target) { target.disabled = false; target.textContent = '데이터 가져오기'; }
+    }
+  }
+
+  function timetableMetaText(data) {
+    const cfgT = C.timetableCfg();
+    const parts = [];
+    if (data && data.updatedAt) parts.push(`마지막 갱신 ${U.fmtDateTime(data.updatedAt)}`);
+    else parts.push('아직 갱신 기록이 없습니다');
+    if (data && data.manualEdited) parts.push('관리자 수정 포함');
+    parts.push(`자동 갱신: ${cfgT.autoMaxAgeMin >= 60 ? Math.round(cfgT.autoMaxAgeMin / 60) + '시간' : cfgT.autoMaxAgeMin + '분'}마다 · 매일 ${cfgT.dailyRefreshTime}`);
+    return parts.join(' · ');
   }
 
   async function renderTimetable() {
@@ -998,13 +1063,18 @@
           const cell = (d.periods || []).find((x) => x.period === p);
           const isToday = d.day === todayName;
           const cls = [cell && cell.lesson ? 'lesson' : 'empty-cell', isToday ? 'today' : '', isToday && p === nowPeriod ? 'now' : ''].filter(Boolean).join(' ');
-          return `<td class="${cls}">${U.esc(cell && cell.lesson ? cell.lesson : '–')}</td>`;
+          const teacher = cell && cell.teacher ? `<span class="tt-teacher">${U.esc(cell.teacher)}</span>` : '';
+          return `<td class="${cls}">${U.esc(cell && cell.lesson ? cell.lesson : '–')}${teacher}</td>`;
         }).join('') + '</tr>';
       }
       host.innerHTML = `<div class="tt-wrap"><table class="tt"><thead>${head}</thead><tbody>${body}</tbody></table></div>
-        <div class="tt-note">ℹ️ 컴시간 알리미 기준 · 이번 주는 변경될 수 있습니다. ${week === 0 && new Date().getDay() >= 1 && new Date().getDay() <= 5 ? '오늘 열은 강조 표시됩니다.' : ''}</div>`;
+        <div class="tt-note">ℹ️ 컴시간 알리미 기준 · 이번 주는 변경될 수 있습니다. ${week === 0 && new Date().getDay() >= 1 && new Date().getDay() <= 5 ? '오늘 열은 강조 표시됩니다.' : ''}</div>
+        <div class="tt-note" id="ttMeta">${U.esc(timetableMetaText(data))}</div>`;
+      const inline = $$('[data-tt-sync]', host);
+      inline.forEach((b) => { b.onclick = () => onTimetableRefresh(b); });
     } catch (err) {
       host.innerHTML = timetableFallback(err);
+      $$('[data-tt-sync]', host).forEach((b) => { b.onclick = () => onTimetableRefresh(b); });
     }
   }
 
@@ -2164,6 +2234,8 @@
   }
 
   function bindGlobalUi() {
+    const ttBtn = $('#ttRefreshBtn');
+    if (ttBtn) ttBtn.addEventListener('click', () => onTimetableRefresh(ttBtn));
     $$('#weekToggle [data-week]').forEach((btn) => {
       btn.addEventListener('click', () => {
         $$('#weekToggle [data-week]').forEach((b) => b.classList.toggle('active', b === btn));

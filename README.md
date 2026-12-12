@@ -16,7 +16,7 @@
 | Realtime Database | ✅ 생성됨 (익명 접근 차단 확인) |
 | 보안 규칙 게시 | ✅ 게시 확인됨 (규칙 변경 시 최신 `database.rules.json` 재게시) |
 | 관리자 지정 | ✅ Console에서 `roles/{UID}` 설정 (앱에서는 변경 불가) |
-| 시간표 API (Render) | ⬜ `server/` 배포 후 `timetableApiUrl` 입력 |
+| 시간표 API (Render) | ⬜ `server/` 배포 후 `timetableApiUrl` 입력 · 배포되면 **RTDB 등록 학교 전용** |
 | Padlet 주소 | ⬜ 관리자 콘솔 → 설정에서 입력 |
 
 ---
@@ -39,6 +39,7 @@
 | 2026-12-12 14:15 · 기본값 전체 OFF·권한 세분화·admin 강제 접근 전 (`ab190da`) | `backups/20261212-1415-pre-default-off-itemize/` (작업 사본 · `.gitignore`) + git 태그 **`pre-default-off-itemize-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1415-pre-default-off-itemize/` (비공개, 커밋 `e22ccc7`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-12 16:50 · 자동 승인·대기 조회·배지 수정 전 (`ac7c318`) | `backups/20261212-1650-pre-autoapprove-pending-fix/` (작업 사본 · `.gitignore`) + git 태그 **`pre-autoapprove-pending-fix-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1650-pre-autoapprove-pending-fix/` (비공개, 커밋 `5c289b4`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-12 16:40 · 관리자 전용 승인↔거절↔대기 상태 전환 전 (`e4d425b`) | `backups/20261212-1640-pre-admin-status-flip/` (작업 사본 · `.gitignore`) + git 태그 **`pre-admin-status-flip-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1640-pre-admin-status-flip/` (비공개, 커밋 `57cfff0`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 17:10 · Render 시간표 API 학교 잠금 전 (`6706f3a`) | `backups/20261212-1710-pre-server-school-lock/` (작업 사본 · `.gitignore`) + git 태그 **`pre-server-school-lock-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1710-pre-server-school-lock/` (비공개, 커밋 `730c7ad`) | `server/`, `render.yaml`, `database.rules.json` (+ 사이트 파일 전체) |
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
 사이트로 배포되지 않는 보관용입니다.
@@ -259,11 +260,27 @@ window.SOP_ENDPOINTS = {
 GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. `server/`만 따로 배포합니다.
 
 1. <https://render.com> → **New → Blueprint** → 이 저장소 선택 (루트의 `render.yaml` 사용)
-2. 배포가 끝나면 `https://<이름>.onrender.com` 주소 확인
-3. 그 주소를 `firebase-config.js`의 `SOP_ENDPOINTS.timetableApiUrl`에 입력
+2. Render → Environment 에 **`FIREBASE_SERVICE_ACCOUNT_JSON`**(서비스 계정 키 JSON 한 줄)을 넣는다
+   — 없으면 시간표를 RTDB 에 쓸 수 없어 동기화가 503 으로 닫힌다. (`server/README.md` 절차)
+3. 배포가 끝나면 `https://<이름>.onrender.com` 주소 확인
+4. 그 주소를 `firebase-config.js`의 `SOP_ENDPOINTS.timetableApiUrl`에 입력
 
-- 무료 플랜은 잠들면 첫 응답이 느릴 수 있습니다(10분 캐시로 완화).
-- API가 없으면 시간표 탭은 안내 문구를 보여 주고 나머지 기능은 정상 동작합니다.
+- **RTDB 스냅숏(v3.0.0)**: 학생 화면은 Render 를 직접 부르지 않는다. Render 가 컴시간에서 가져와
+  Firebase RTDB `/timetable` 에 써 두면 모든 학생 화면이 그 값을 읽는다 — Render 가 잠들어도 시간표는 뜨고,
+  컴시간 서버도 덜 두드린다. 동기화는 `manualCooldownMin`(기본 3분) 쿨다운을 **서버가** 강제한다.
+- 학생 화면의 「데이터 가져오기」는 쿨다운 안이면 Render 를 부르지 않고 남은 시간을 알려 주고,
+  스냅숏이 오래됐거나(`autoMaxAgeMin`, 기본 120분) 매일 기준 시각(`dailyRefreshTime`, 기본 07:30 KST)을
+  지나면 탭을 열 때 조용히 한 번 동기화한다. 이 세 값은 **admin 전용** 설정이다(`/settings/timetableApi`).
+- **수기 수정**: 관리자 콘솔 → 시간표 설정에서 admin(항상)과 `timetable_edit` 권한을 켜 둔 부관리자가
+  학년·반·요일·교시의 과목·선생님을 직접 고칠 수 있다(학생회는 불가 · 규칙에서도 거부).
+  저장하면 `updatedBy`·`updatedByRole`·`updatedAt`·`manualEdited` 가 함께 기록된다.
+- **등록 학교 잠금 (v2.1.0)**: 배포된 주소는 누구나 부를 수 있으므로, API는
+  Firebase RTDB `/settings/schoolName`(관리자 콘솔 → 시간표 설정 → 기본 학교)에 등록된 **학교 하나**만 조회합니다.
+  - 다른 학교를 넘기면 **403**, 등록 학교를 확인할 수 없으면(RTDB 미설정·실패·값 없음) **503** 으로 닫힙니다.
+  - 게시 전이거나 비밀 값을 쓰려면 Render 환경변수 `FIREBASE_DB_SECRET`(레거시 database secret) 또는
+    `REGISTERED_SCHOOL`(고정값)로도 됩니다. `/api/schools` 는 등록 학교만 돌려주고,
+    관리자 ID 토큰이 있을 때만 전체 검색을 엽니다.
+- 무료 플랜은 잠들면 첫 응답이 느릴 수 있습니다(스냅숏 방식이라 학생 화면은 영향 없음).
 - 자세한 내용: [`server/README.md`](server/README.md)
 
 ---
@@ -301,6 +318,12 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 ├── firebase-config.example.js  설정 예시 + 절차
 ├── database.rules.json         Realtime Database 보안 규칙 (전체)
 ├── server/                     FastAPI + pycomcigan 시간표 API
+│   ├── main.py                 엔드포인트 (/api/timetable/sync · /api/timetable · /api/schools)
+│   ├── school_guard.py         등록 학교 잠금 (RTDB /settings/schoolName 읽기·캐시)
+│   ├── timetable_sync.py       컴시간 → RTDB `/timetable` 스냅숏 (쿨다운·변환)
+│   ├── firebase_client.py      firebase-admin 연결 (서비스 계정으로 규칙 통과)
+│   ├── test_main.py            pytest — 잠금·동기화·쿨다운
+│   └── requirements.txt / requirements-dev.txt / README.md
 ├── render.yaml                 Render Blueprint
 └── README.md
 ```
@@ -310,6 +333,10 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 ## 8. 보안 규칙 요약 (`database.rules.json`)
 
 - 루트 기본값은 읽기/쓰기 모두 거부, 노드별로만 허용 — **admin 도 규칙에 없는 경로는 쓸 수 없습니다**(`$other` 미지의 키도 admin 이라고 열지 않음)
+- **시간표 API 학교 잠금(v2.1.0)**: 조회는 RTDB `/settings/schoolName` 에 등록된 학교 하나로 제한되고(다른 학교 403, 확인 불가 503), `/settings` 는 지금처럼 로그인해야 읽힙니다. Render 는 서비스 계정으로 이 값을 읽습니다.
+- **시간표 스냅숏(`/timetable`, v3.0.0)**: 읽기는 로그인한 사용자만(`auth != null`). 쓰기는 `admin` 또는 `adminTabAccess/timetable_edit/subadmin === true` 인 부관리자만 가능하고, **Render 는 서비스 계정(관리자)이라 규칙을 통과해 씁니다**. 칸마다 `lesson`(1~40자)·`teacher`(≤20자)만 허용하고, `updatedBy === auth.uid`, `updatedAt` 은 `now`-5분~+1분, `updatedByRole` 은 실제 역할과 같아야 합니다. 학생회(`studentcouncil: true`)는 `timetable_edit` 토글 자체가 없고 규칙도 거부합니다.
+- **자동 갱신 정책(`/settings/timetableApi`, v3.0.0)**: 읽기 로그인 사용자, 쓰기 **admin 전용**. `manualCooldownMin` 1~1440, `autoMaxAgeMin` 1~10080, `dailyRefreshTime` `^([01][0-9]|2[0-3]):[0-5][0-9]$` 만 허용합니다.
+- **시간표 API 학교 잠금(v2.1.0)**: 조회는 RTDB `/settings/schoolName` 에 등록된 학교 하나로 제한되고(다른 학교 403, 확인 불가 503), `/settings` 는 지금처럼 로그인해야 읽힙니다.
 - **admin 전권(roles 제외)**: `roles/{uid} === 'admin'` 은 `/messages`(목록·단건)·`/messages/{id}/readBy/{uid}`·`/access`(삭제·정리 포함)·`/studentIdRequests/{uid}`·`/ipBlocks`(목록)·`/settings`·`/bans`·`/restrictions` 등 **정의된 모든 노드**를 읽고 쓸 수 있습니다. `/roles` 는 `".write": false` 그대로입니다
 - **관리자 권한(`/settings/adminTabAccess/{키}/{역할}`)**: 쓰기는 admin 만, 읽기는 직원만. 값은 **boolean 만** 허용하고 키는 화이트리스트입니다. **2026-12-12부터 모든 권한의 기본값은 꺼짐(OFF)** — 값이 없으면(null) 거부이고, `=== true` 로 저장된 권한만 적용됩니다. admin 행 자체가 없어 admin 은 언제나 허용입니다.
   - 콘솔 탭(보기): `overview`·`approvals`·`suggestions`·`ontalk`·`notices`·`studentids`·`access`·`tabs`·`messages`·`audit`(+ 부관리자 전용 `timetable`·`reels`·`screentime`)

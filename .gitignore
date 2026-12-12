@@ -5,3 +5,9 @@ backups/
 .DS_Store
 Thumbs.db
 *.swp
+
+# Python (server/) — 테스트 캐시·가상환경
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

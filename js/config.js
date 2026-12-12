@@ -71,6 +71,12 @@
         allowedSchools: { '중계중학교': true },
         blockedClasses: {},
       },
+      /* 시간표 자동 갱신 (관리자만 바꿈 · /settings/timetableApi). 기본값은 서버와 같다. */
+      timetableApi: {
+        manualCooldownMin: 3,
+        autoMaxAgeMin: 120,
+        dailyRefreshTime: '07:30',
+      },
       annualStudentIdReset: { at: 0, by: '', active: false, year: 0 },
       // 건의함 답변 권한 (admin 은 항상 가능 · 여기에는 admin 키가 없다)
       suggestionReply: { roles: { subadmin: false, studentcouncil: false } },

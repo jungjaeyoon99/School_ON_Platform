@@ -332,7 +332,7 @@
   /* 학생회에게 열 수 없는 권한 (표시용 · 규칙의 TAB_SUBADMIN_ONLY 와 같은 목록) */
   const CAP_SUBADMIN_ONLY = ['notices_delete', 'suggestions_delete', 'studentids_index', 'access_ban',
     'access_timeout', 'ontalk_suspend', 'ontalk_restrict', 'audit', 'schedule_moderate',
-    'info_moderate', 'chat_moderate', 'reels_moderate'];
+    'info_moderate', 'chat_moderate', 'reels_moderate', 'timetable_edit'];
   function capRoleAllowed(key, role) {
     if (role === 'admin' || role === 'subadmin') return true;
     if (role !== 'studentcouncil') return false;
@@ -379,6 +379,170 @@
     state.tabAccess = next;
     await pushAudit('adminTabAccess', 'settings/adminTabAccess/' + tabKey, { role, reset: true });
     return next;
+  }
+
+  /* ── 시간표 스냅숏 · 동기화 (/timetable, /settings/timetableApi) ───────
+     Render 가 컴시간에서 가져와 RTDB `/timetable` 에 써 둔 스냅숏을 학생·관리자 화면이 읽는다.
+     화면은 Render 를 기다리지 않고, 필요할 때만(오래됨 · 매일 기준 시각 지남 · 직접 누름)
+     `/api/timetable/sync` 를 한 번 부른다. 쿨다운은 서버와 화면이 같은 값을 본다. */
+  const TT_DAY_KEYS = ['월', '화', '수', '목', '금'];
+  const TT_DAY_NAMES = ['월요일', '화요일', '수요일', '목요일', '금요일'];
+  const TT_HHMM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+  const ttState = { snapshot: null, at: 0, syncing: false, lastTriggerAt: 0 };
+
+  function timetableCfg() {
+    const raw = settings().timetableApi || {};
+    function num(value, low, high, fallback) {
+      const n = Number(value);
+      if (!isFinite(n)) return fallback;
+      return Math.min(high, Math.max(low, Math.trunc(n)));
+    }
+    const hhmm = typeof raw.dailyRefreshTime === 'string' && TT_HHMM.test(raw.dailyRefreshTime)
+      ? raw.dailyRefreshTime : '07:30';
+    return {
+      manualCooldownMin: num(raw.manualCooldownMin, 1, 1440, 3),
+      autoMaxAgeMin: num(raw.autoMaxAgeMin, 1, 10080, 120),
+      dailyRefreshTime: hhmm,
+    };
+  }
+
+  /* 한국 시간(UTC+9, DST 없음) 기준 오늘의 "매일 갱신 시각" — epoch ms */
+  function kstDailyBoundaryMs(nowMs) {
+    const shifted = new Date((nowMs == null ? Date.now() : nowMs) + 9 * 3600 * 1000);
+    const parts = timetableCfg().dailyRefreshTime.split(':').map(Number);
+    const kstMidnightUtc = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate()) - 9 * 3600 * 1000;
+    return kstMidnightUtc + (parts[0] * 60 + parts[1]) * 60000;
+  }
+
+  async function loadTimetableSnapshot(opts) {
+    const force = !!(opts && opts.force);
+    if (!force && ttState.snapshot && Date.now() - ttState.at < 15000) return ttState.snapshot;
+    if (!state.store) return null;
+    const snapshot = await state.store.db.get('/timetable');
+    ttState.snapshot = snapshot && typeof snapshot === 'object' ? snapshot : null;
+    ttState.at = Date.now();
+    return ttState.snapshot;
+  }
+
+  function watchTimetable(cb) {
+    if (!state.store) return () => {};
+    return state.store.db.watch('/timetable', (value) => {
+      ttState.snapshot = value && typeof value === 'object' ? value : null;
+      ttState.at = Date.now();
+      if (typeof cb === 'function') cb(ttState.snapshot);
+    }, (err) => { console.warn('timetable watch failed', err); });
+  }
+
+  /* 스냅숏 → 화면이 쓰는 형태 [{day, periods:[{period, lesson, teacher}]}] (없으면 null) */
+  function classSchedule(snapshot, week, grade, classNum) {
+    const weeks = snapshot && snapshot.weeks;
+    const bucket = weeks && weeks[String(week)];
+    const classes = bucket && bucket.classes;
+    const cls = classes && classes[`${grade}-${classNum}`];
+    if (!cls || !cls.periods) return null;
+    return TT_DAY_KEYS.map((key, index) => {
+      const byPeriod = cls.periods[key] || {};
+      const periods = Object.keys(byPeriod)
+        .map((k) => Number(k))
+        .filter((n) => isFinite(n) && n > 0)
+        .sort((a, b) => a - b)
+        .map((p) => {
+          const cell = byPeriod[String(p)] || {};
+          return { period: p, lesson: cell.lesson || null, teacher: cell.teacher || '' };
+        })
+        .filter((p) => p.lesson);
+      return { day: TT_DAY_NAMES[index], periods };
+    });
+  }
+
+  function classHomeroom(snapshot, week, grade, classNum) {
+    const bucket = snapshot && snapshot.weeks && snapshot.weeks[String(week)];
+    const cls = bucket && bucket.classes && bucket.classes[`${grade}-${classNum}`];
+    return (cls && cls.homeroom) || '';
+  }
+
+  function timetableUpdatedAt(snapshot) {
+    const value = snapshot && snapshot.updatedAt;
+    return typeof value === 'number' && value > 0 ? value : 0;
+  }
+
+  function timetableCooldown(nowMs) {
+    const now = nowMs == null ? Date.now() : nowMs;
+    const updatedAt = timetableUpdatedAt(ttState.snapshot);
+    const total = timetableCfg().manualCooldownMin * 60000;
+    if (!updatedAt) return { blocked: false, remainingSec: 0, updatedAt: 0 };
+    const elapsed = now - updatedAt;
+    return {
+      blocked: elapsed < total,
+      remainingSec: Math.ceil(Math.max(0, total - Math.max(0, elapsed)) / 1000),
+      updatedAt,
+    };
+  }
+
+  /* 자동 동기화가 필요한 이유 — 없으면 null */
+  function timetableStaleReason(snapshot, nowMs) {
+    const now = nowMs == null ? Date.now() : nowMs;
+    const cfgT = timetableCfg();
+    const updatedAt = timetableUpdatedAt(snapshot);
+    if (!updatedAt) return 'empty';
+    if (now - updatedAt >= cfgT.autoMaxAgeMin * 60000) return 'max-age';
+    const boundary = kstDailyBoundaryMs(now);
+    if (now >= boundary && updatedAt < boundary) return 'daily';
+    return null;
+  }
+
+  function formatWait(sec) {
+    const s = Math.max(1, Math.round(Number(sec) || 0));
+    if (s < 60) return `${s}초`;
+    const m = Math.floor(s / 60);
+    const rest = s % 60;
+    return rest ? `${m}분 ${rest}초` : `${m}분`;
+  }
+
+  async function requestTimetableSync(opts) {
+    if (!SOP.config.timetableApiUrl) return { ok: false, reason: 'no-api' };
+    const cd = timetableCooldown();
+    if (cd.blocked) return { ok: true, skipped: true, remainingSec: cd.remainingSec, reason: 'cooldown' };
+    if (ttState.syncing) return { ok: true, skipped: true, busy: true, reason: 'busy' };
+    ttState.syncing = true;
+    ttState.lastTriggerAt = Date.now();
+    try {
+      const res = await fetch(SOP.config.timetableApiUrl + '/api/timetable/sync', {
+        method: 'POST', headers: { Accept: 'application/json' },
+      });
+      let data = {};
+      try { data = await res.json(); } catch (e) { data = {}; }
+      if (!res.ok) return { ok: false, reason: 'http-' + res.status, detail: data.detail || '' };
+      if (data.updated) { ttState.at = 0; }
+      return {
+        ok: true,
+        updated: !!data.updated,
+        skipped: !!data.skipped_cooldown,
+        busy: !!data.busy,
+        remainingSec: data.remainingSec || 0,
+        updatedAt: data.updatedAt || 0,
+      };
+    } catch (e) {
+      return { ok: false, reason: 'network' };
+    } finally {
+      ttState.syncing = false;
+    }
+  }
+
+  /* 화면 열 때 조용히 한 번 — 오래됐거나 오늘 기준 시각을 지났으면 RTDB 를 새로 채운다.
+     1분 안에 또 부르지 않고, 한 번에 한 요청만 나간다(탭 하나가 계속 부르지 않게). */
+  async function maybeAutoTimetableSync() {
+    if (!SOP.config.timetableApiUrl || !state.user) return null;
+    if (Date.now() - ttState.lastTriggerAt < 60000) return null;
+    let snapshot = null;
+    try { snapshot = await loadTimetableSnapshot({ force: true }); } catch (e) { return null; }
+    if (!timetableStaleReason(snapshot)) return null;
+    if (timetableCooldown().blocked) return null;
+    const result = await requestTimetableSync({ manual: false });
+    if (result && result.updated) {
+      try { await loadTimetableSnapshot({ force: true }); } catch (e) { /* 다음 렌더에서 다시 */ }
+    }
+    return result;
   }
 
   /* ── roles ───────────────────────────────────────────────────────────── */
@@ -1309,6 +1473,9 @@
     adminTabAccessMap, adminTabAccessValue, watchAdminTabAccess, setAdminTabAccess, clearAdminTabAccess, ADMIN_TAB_ROLES,
     suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,
     ontalk, ontalkCfg, loadOntalkSettings, ONTALK_MIN_INVITEES,
+    timetableCfg, kstDailyBoundaryMs, loadTimetableSnapshot, watchTimetable, classSchedule, classHomeroom,
+    timetableUpdatedAt, timetableCooldown, timetableStaleReason, formatWait, requestTimetableSync,
+    maybeAutoTimetableSync, TT_DAY_KEYS, TT_DAY_NAMES,
     sortBy: U.sortBy,
   };
 })(window);

@@ -16,3 +16,14 @@ services:
         value: "3.12.6"
       - key: ALLOWED_ORIGINS
         value: https://junggye.jjy0205.site,https://jungjaeyoon99.github.io
+      # 학교 잠금(v2.1.0): /settings/schoolName 을 읽어 그 학교만 조회시킵니다.
+      # 이 주소는 firebase-config.js 에 이미 공개된 값입니다.
+      - key: FIREBASE_DB_URL
+        value: https://school-on-platform-default-rtdb.asia-southeast1.firebasedatabase.app
+      # 필수(동기화, v3.0.0): 서비스 계정 키 JSON 한 줄 — 대시보드에서 직접 넣습니다.
+      #   Render → Environment → Add Environment Variable → FIREBASE_SERVICE_ACCOUNT_JSON
+      # 선택(대시보드에서 직접 추가, 저장소에는 비밀 값을 적지 않습니다):
+      #   FIREBASE_DB_SECRET   RTDB 레거시 secret — 서비스 계정 없이 읽기만
+      #   REGISTERED_SCHOOL    RTDB 를 못 읽을 때의 고정 학교 이름(비상용)
+      #   FIREBASE_WEB_API_KEY /api/schools 관리자 전체 검색을 열 때만
+      #   SCHOOL_CACHE_TTL     등록 학교 캐시 초(기본 60)

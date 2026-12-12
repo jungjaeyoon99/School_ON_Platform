@@ -9,8 +9,8 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='18' fill='%23FA612D'/%3E%3Ctext x='32' y='43' font-size='32' font-family='sans-serif' font-weight='700' text-anchor='middle' fill='white'%3E온%3C/text%3E%3C/svg%3E" />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard-dynamic-subset.css" />
-<link rel="stylesheet" href="css/base.css?v=20261212t" />
-<link rel="stylesheet" href="css/student.css?v=20261212t" />
+<link rel="stylesheet" href="css/base.css?v=20261212u" />
+<link rel="stylesheet" href="css/student.css?v=20261212u" />
 </head>
 <body>
 <div class="app-shell">
@@ -189,9 +189,12 @@
                 <h2>시간표</h2>
                 <p class="lead" id="ttLead">컴시간 알리미에서 우리 반 시간표를 불러옵니다.</p>
               </div>
-              <div class="week-toggle" id="weekToggle">
-                <button type="button" data-week="0" class="active">이번 주</button>
-                <button type="button" data-week="1">다음 주</button>
+              <div class="tt-actions">
+                <div class="week-toggle" id="weekToggle">
+                  <button type="button" data-week="0" class="active">이번 주</button>
+                  <button type="button" data-week="1">다음 주</button>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" id="ttRefreshBtn">데이터 가져오기</button>
               </div>
             </div>
             <div class="card" id="timetableCard">
@@ -356,11 +359,11 @@
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 
-<script src="firebase-config.js?v=20261212t"></script>
-<script src="js/util.js?v=20261212t"></script>
-<script src="js/config.js?v=20261212t"></script>
-<script src="js/store.js?v=20261212t"></script>
-<script src="js/core.js?v=20261212t"></script>
-<script src="js/student.js?v=20261212t"></script>
+<script src="firebase-config.js?v=20261212u"></script>
+<script src="js/util.js?v=20261212u"></script>
+<script src="js/config.js?v=20261212u"></script>
+<script src="js/store.js?v=20261212u"></script>
+<script src="js/core.js?v=20261212u"></script>
+<script src="js/student.js?v=20261212u"></script>
 </body>
 </html>

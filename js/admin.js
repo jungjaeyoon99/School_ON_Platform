@@ -70,6 +70,8 @@
     const role = roleArg || S().role;
     if (role === 'admin') return true;
     if (!viewRoleAllowed(sec, role)) return false;
+    /* 시간표 직접 수정(timetable_edit)만 켜진 부관리자도 「시간표 설정」에 들어와야 한다. */
+    if (sec.key === 'timetable' && C.capOn('timetable_edit', role) === true) return true;
     if (C.capOn(sec.key, role) !== true) return false;
     if (sec.gate && !sec.gate(role)) return false;
     return true;
@@ -993,6 +995,7 @@
     { key: 'info_moderate', group: 'action', label: '정보 공유 글 관리', desc: '정보 공유 글을 삭제·복구합니다.', roles: ['subadmin'] },
     { key: 'chat_moderate', group: 'action', label: '채팅 메시지 관리', desc: '전학년 채팅 메시지를 삭제합니다.', roles: ['subadmin'] },
     { key: 'reels_moderate', group: 'action', label: '릴스 게시물 관리', desc: '릴스 글을 삭제·복구합니다.', roles: ['subadmin'] },
+    { key: 'timetable_edit', group: 'action', label: '시간표 직접 수정', desc: '컴시간 시간표의 칸(과목·선생님)을 수기로 고칩니다. (관리자 콘솔 → 시간표 설정)', roles: ['subadmin'] },
     { key: 'audit', group: 'action', label: '운영 기록 열람', desc: '부관리자·학생회의 활동 기록을 읽습니다. (관리자 기록은 제외)', source: 'moderation', roles: ['subadmin'], defaultOff: true },
   ];
 
@@ -2722,18 +2725,165 @@
 
   /* ══ timetable settings ═════════════════════════════════════════════ */
 
+  const TT_DAY_KEYS = ['월', '화', '수', '목', '금'];
+  const TT_GRADES = [1, 2, 3];
+  const TT_CLASSES = Array.from({ length: 12 }, (_, i) => i + 1);
+  const TT_PERIODS = Array.from({ length: 12 }, (_, i) => i + 1);
+
+  /* 수기 수정 권한 — admin 은 언제나, subadmin 은 「권한 관리 → 시간표 직접 수정(timetable_edit)」을 켰을 때만.
+     학생회에게는 토글 자체가 없다(규칙에서도 studentcouncil: true 를 거부). */
+  function canEditTimetable() {
+    return C.isAdmin() || C.capOn('timetable_edit') === true;
+  }
+
+  function timetableSelectOptions(values, selected) {
+    return values.map((v) => `<option value="${v}"${String(v) === String(selected) ? ' selected' : ''}>${v}</option>`).join('');
+  }
+
+  async function loadTimetableEditorGrid(host) {
+    const grid = $('#ttEGrid', host);
+    if (!grid) return;
+    const grade = Number($('#ttEGrade', host).value);
+    const klass = Number($('#ttEClass', host).value);
+    const week = Number($('#ttEWeek', host).value);
+    grid.innerHTML = '<div class="skeleton" style="height:120px"></div>';
+    let snapshot = null;
+    try { snapshot = await C.loadTimetableSnapshot({ force: true }); } catch (e) { snapshot = null; }
+    const days = C.classSchedule(snapshot, week, grade, klass) || [];
+    const maxPeriod = Math.max(7, ...days.map((d) => (d.periods || []).length));
+    if (!snapshot || !days.length) {
+      grid.innerHTML = `<p class="hint">${snapshot ? '이 반 시간표가 비어 있습니다. 아래에서 교시를 골라 저장하면 바로 보입니다.' : '아직 시간표 스냅숏이 없습니다. 「지금 동기화」로 먼저 가져와 주세요.'}</p>`;
+      return;
+    }
+    let head = '<tr><th>교시</th>' + days.map((d) => `<th>${U.esc(d.day.replace('요일', ''))}</th>`).join('') + '</tr>';
+    let body = '';
+    for (let p = 1; p <= maxPeriod; p++) {
+      body += `<tr><td>${p}</td>` + days.map((d) => {
+        const cell = (d.periods || []).find((x) => x.period === p);
+        const text = cell && cell.lesson ? U.esc(cell.lesson) : '–';
+        const teacher = cell && cell.teacher ? `<span class="tt-teacher">${U.esc(cell.teacher)}</span>` : '';
+        return `<td style="cursor:pointer" data-tt-cell="${d.day.replace('요일', '')}:${p}" title="눌러서 수정">${text}${teacher}</td>`;
+      }).join('') + '</tr>';
+    }
+    grid.innerHTML = `<div class="tt-wrap"><table class="tt"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+      <p class="hint" style="margin-top:8px">칸을 누르면 아래 입력상자가 그 자리로 채워집니다.</p>`;
+    $$('[data-tt-cell]', grid).forEach((cell) => {
+      cell.onclick = () => {
+        const [day, period] = cell.dataset.ttCell.split(':');
+        $('#ttEDay', host).value = TT_DAY_KEYS.indexOf(day) >= 0 ? day : $('#ttEDay', host).value;
+        $('#ttEPeriod', host).value = period;
+        const match = days.find((d) => d.day === day + '요일');
+        const hit = match && (match.periods || []).find((x) => x.period === Number(period));
+        $('#ttELesson', host).value = (hit && hit.lesson) || '';
+        $('#ttETeacher', host).value = (hit && hit.teacher) || '';
+        $('#ttELesson', host).focus();
+      };
+    });
+  }
+
+  async function saveTimetableCell(host) {
+    const err = $('#ttEErr', host);
+    err.textContent = '';
+    if (!canEditTimetable()) { err.textContent = '시간표 수정 권한이 없습니다.'; return; }
+    if (!C.isActiveAccount()) { err.textContent = '승인된 계정만 수정할 수 있습니다.'; return; }
+    const grade = Number($('#ttEGrade', host).value);
+    const klass = Number($('#ttEClass', host).value);
+    const week = Number($('#ttEWeek', host).value);
+    const day = $('#ttEDay', host).value;
+    const period = $('#ttEPeriod', host).value;
+    const lesson = $('#ttELesson', host).value.trim().slice(0, 40);
+    const teacher = $('#ttETeacher', host).value.trim().slice(0, 20);
+    if (TT_DAY_KEYS.indexOf(day) < 0) { err.textContent = '요일이 올바르지 않습니다.'; return; }
+    const classKey = `${grade}-${klass}`;
+    const cellPath = `/timetable/weeks/${week}/classes/${classKey}/periods/${day}/${period}`;
+    const now = Date.now();
+    let snapshot = null;
+    try { snapshot = await C.loadTimetableSnapshot({ force: true }); } catch (e) { snapshot = null; }
+    const school = (snapshot && snapshot.schoolName) || (C.settings().schoolName || cfg.defaultSchool);
+    try {
+      if (lesson) await store.db.set(cellPath, teacher ? { lesson, teacher } : { lesson });
+      else await store.db.remove(cellPath);
+      /* 누가·언제 고쳤는지 — 규칙이 updatedBy === auth.uid, updatedAt ±5분을 확인한다 */
+      await store.db.update('/timetable', {
+        schoolName: school,
+        updatedAt: now,
+        updatedBy: S().user.uid,
+        updatedByRole: S().role,
+        manualEdited: true,
+      });
+      await store.db.update(`/timetable/weeks/${week}/classes/${classKey}`, { updatedAt: now, updatedBy: S().user.uid }).catch(() => {});
+      U.toast(lesson ? `${classKey} ${day}${period}교시를 저장했습니다.` : `${classKey} ${day}${period}교시를 비웠습니다.`, 'ok');
+      await C.loadTimetableSnapshot({ force: true }).catch(() => null);
+      await loadTimetableEditorGrid(host);
+    } catch (e) {
+      err.textContent = SOP.friendlyError(e);
+    }
+  }
+
   async function renderTimetableSettings(host) {
     await C.loadSettings();
     const st = C.settings();
     const allowed = (st.timetable && st.timetable.allowedSchools) || {};
     const blocked = (st.timetable && st.timetable.blockedClasses) || {};
-    host.innerHTML = panelHead('시간표 설정', '시간표 조회를 허용할 학교와 차단할 학급을 관리합니다.') + `
+    const cfgT = C.timetableCfg();
+    let snapshot = null;
+    try { snapshot = await C.loadTimetableSnapshot({ force: true }); } catch (e) { snapshot = null; }
+    const updatedAt = C.timetableUpdatedAt(snapshot);
+    const editable = canEditTimetable();
+    host.innerHTML = panelHead('시간표 설정', '조회할 학교, 수기 수정, 자동 갱신 주기를 관리합니다.') + `
+      <div class="admin-card">
+        <h3>동기화 상태</h3>
+        <div class="list" style="gap:6px">
+          <div class="row-item" style="padding:9px 11px"><div class="grow">마지막 갱신</div><span class="mono small">${updatedAt ? U.esc(U.fmtDateTime(updatedAt)) : '없음'}</span></div>
+          <div class="row-item" style="padding:9px 11px"><div class="grow">갱신한 주체</div><span class="mono small">${U.esc((snapshot && (snapshot.updatedByRole || snapshot.updatedBy)) || '—')}${snapshot && snapshot.manualEdited ? ' · 수기 수정 포함' : ''}</span></div>
+          <div class="row-item" style="padding:9px 11px"><div class="grow">쿨다운 / 자동 갱신</div><span class="mono small">${cfgT.manualCooldownMin}분 · ${cfgT.autoMaxAgeMin}분마다 · 매일 ${cfgT.dailyRefreshTime}</span></div>
+        </div>
+        <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" type="button" id="ttSyncNow">지금 동기화</button>
+          <span class="hint" id="ttSyncHint">컴시간에서 가져와 모든 학생 화면을 한 번에 갱신합니다.</span>
+        </div>
+      </div>
+      ${editable ? `<div class="admin-card">
+        <h3>시간표 직접 수정 <span class="badge badge-accent">수기</span></h3>
+        <p class="hint">자동 동기화가 놓친 칸을 직접 고칩니다. 저장하면 <code>updatedBy</code>·<code>updatedAt</code>·<code>manualEdited</code> 가 함께 기록되고 모든 학생 화면에 바로 반영됩니다.${C.isAdmin() ? '' : ' (부관리자 권한: 시간표 직접 수정)'}</p>
+        <div class="form-grid two">
+          <div class="field"><label>학년</label><select class="select" id="ttEGrade">${timetableSelectOptions(TT_GRADES, 1)}</select></div>
+          <div class="field"><label>반</label><select class="select" id="ttEClass">${timetableSelectOptions(TT_CLASSES, 2)}</select></div>
+        </div>
+        <div class="form-grid two">
+          <div class="field"><label>주</label><select class="select" id="ttEWeek"><option value="0">이번 주</option><option value="1">다음 주</option></select></div>
+          <div class="field"><label>요일</label><select class="select" id="ttEDay">${TT_DAY_KEYS.map((d) => `<option value="${d}">${d}요일</option>`).join('')}</select></div>
+        </div>
+        <div class="form-grid two">
+          <div class="field"><label>교시</label><select class="select" id="ttEPeriod">${timetableSelectOptions(TT_PERIODS, 1)}</select></div>
+          <div class="field"><label>과목</label><input class="input" id="ttELesson" maxlength="40" placeholder="예: 국어" /></div>
+        </div>
+        <div class="field"><label>선생님 (선택)</label><input class="input" id="ttETeacher" maxlength="20" placeholder="예: 김선생" /></div>
+        <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn btn-primary" type="button" id="ttESave">저장</button>
+          <button class="btn btn-ghost" type="button" id="ttEClear">칸 비우기</button>
+          <button class="btn btn-ghost" type="button" id="ttELoad">새로고침</button>
+        </div>
+        <p class="form-error" id="ttEErr"></p>
+        <div id="ttEGrid" style="margin-top:12px"></div>
+      </div>` : ''}
+      ${C.isAdmin() ? `<div class="admin-card">
+        <h3>자동 갱신 주기 <span class="badge">admin 전용</span></h3>
+        <p class="hint">이 값은 관리자만 바꿀 수 있습니다(규칙에서도 admin 쓰기만 허용). 학생 화면은 이 값을 읽어 언제 조용히 동기화할지 정합니다.</p>
+        <div class="form-grid two">
+          <div class="field"><label>수동 갱신 쿨다운 (분)</label><input class="input" id="ttCooldown" type="number" min="1" max="1440" value="${cfgT.manualCooldownMin}" /></div>
+          <div class="field"><label>자동 갱신 최대 경과 (분)</label><input class="input" id="ttMaxAge" type="number" min="1" max="10080" value="${cfgT.autoMaxAgeMin}" /></div>
+        </div>
+        <div class="field"><label>매일 갱신 시각 (한국 시간 HH:MM)</label><input class="input" id="ttDaily" maxlength="5" placeholder="07:30" value="${U.escAttr(cfgT.dailyRefreshTime)}" /></div>
+        <div class="row" style="gap:8px;margin-top:10px"><button class="btn btn-primary" type="button" id="ttPolicySave">저장</button></div>
+        <p class="form-error" id="ttPolicyErr"></p>
+      </div>` : ''}
       <div class="admin-grid">
         <div class="admin-card">
           <h3>기본 학교</h3>
           <div class="sid-lookup"><input class="input" id="ttSchool" value="${U.escAttr(st.schoolName || cfg.defaultSchool)}" style="max-width:260px;font-family:var(--font)" />
             <button class="btn btn-primary" type="button" id="ttSchoolSave">저장</button></div>
-          <p class="hint" style="margin-top:10px">학생 시간표는 이 학교 기준으로 조회됩니다. (컴시간 알리미에 등록된 이름)</p>
+          <p class="hint" style="margin-top:10px">학생 시간표는 이 학교 기준으로 조회됩니다. (컴시간 알리미에 등록된 이름 · Render API 도 이 학교만 조회)</p>
         </div>
         <div class="admin-card">
           <h3>허용 학교</h3>
@@ -2750,6 +2900,66 @@
           ${Object.keys(blocked).map((k) => `<div class="row-item" style="padding:8px 10px"><div class="grow">${U.esc(k)}</div><button class="btn btn-sm btn-ghost" type="button" data-tt-remove="blocked:${U.escAttr(k)}">해제</button></div>`).join('') || '<p class="hint">차단된 학급이 없습니다.</p>'}
         </div>
       </div>`;
+
+    $('#ttSyncNow').onclick = async () => {
+      const btn = $('#ttSyncNow');
+      const hint = $('#ttSyncHint');
+      const cd = C.timetableCooldown();
+      if (cd.blocked) { hint.textContent = `방금 갱신했습니다. ${C.formatWait(cd.remainingSec)} 뒤에 다시 시도할 수 있어요.`; return; }
+      btn.disabled = true; btn.textContent = '가져오는 중…';
+      try {
+        const result = await C.requestTimetableSync({ manual: true });
+        if (result.reason === 'no-api') hint.textContent = 'firebase-config.js 의 timetableApiUrl 이 없습니다.';
+        else if (!result.ok) hint.textContent = result.detail || '동기화에 실패했습니다.';
+        else if (result.updated) { U.toast('시간표를 갱신했습니다.', 'ok'); await C.loadTimetableSnapshot({ force: true }); renderTimetableSettings(host); }
+        else if (result.skipped) hint.textContent = `쿨다운 중입니다. ${C.formatWait(result.remainingSec)} 뒤에 가능합니다.`;
+        else hint.textContent = '갱신할 내용이 없습니다.';
+      } finally {
+        btn.disabled = false; btn.textContent = '지금 동기화';
+      }
+    };
+
+    const policySave = $('#ttPolicySave');
+    if (policySave) {
+      policySave.onclick = async () => {
+        const err = $('#ttPolicyErr');
+        err.textContent = '';
+        const cooldown = Number($('#ttCooldown').value);
+        const maxAge = Number($('#ttMaxAge').value);
+        const daily = $('#ttDaily').value.trim();
+        if (!(cooldown >= 1 && cooldown <= 1440)) { err.textContent = '쿨다운은 1~1440분 사이여야 합니다.'; return; }
+        if (!(maxAge >= 1 && maxAge <= 10080)) { err.textContent = '자동 갱신 최대 경과는 1~10080분 사이여야 합니다.'; return; }
+        if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(daily)) { err.textContent = '시각은 HH:MM (00:00~23:59) 형식으로 입력해 주세요.'; return; }
+        try {
+          await store.db.set('/settings/timetableApi', {
+            manualCooldownMin: Math.trunc(cooldown),
+            autoMaxAgeMin: Math.trunc(maxAge),
+            dailyRefreshTime: daily,
+            updatedAt: Date.now(),
+            updatedBy: S().user.uid,
+          });
+          await C.loadSettings();
+          U.toast('자동 갱신 주기를 저장했습니다.', 'ok');
+          renderTimetableSettings(host);
+        } catch (e) { err.textContent = SOP.friendlyError(e); }
+      };
+    }
+
+    const gradeSel = $('#ttEGrade');
+    if (gradeSel) {
+      await loadTimetableEditorGrid(host);
+      ['#ttEGrade', '#ttEClass', '#ttEWeek'].forEach((sel) => {
+        const el = $(sel, host);
+        if (el) el.onchange = () => loadTimetableEditorGrid(host);
+      });
+      $('#ttELoad', host).onclick = () => loadTimetableEditorGrid(host);
+      $('#ttESave', host).onclick = () => saveTimetableCell(host);
+      $('#ttEClear', host).onclick = async () => {
+        $('#ttELesson', host).value = '';
+        $('#ttETeacher', host).value = '';
+        await saveTimetableCell(host);
+      };
+    }
 
     $('#ttSchoolSave').onclick = async () => {
       try { await store.db.set('/settings/schoolName', $('#ttSchool').value.trim()); await C.loadSettings(); U.toast('저장했습니다.', 'ok'); }

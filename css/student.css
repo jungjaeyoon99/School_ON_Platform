@@ -150,6 +150,10 @@ html[data-theme="dark"] .hero {
 .week-toggle { display: inline-flex; padding: 3px; border-radius: 999px; background: var(--surface-2); gap: 2px; }
 .week-toggle button { border: 0; background: transparent; padding: 6px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 700; color: var(--muted); }
 .week-toggle button.active { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-sm); }
+.tt-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tt-teacher { display: block; font-size: 10.5px; font-weight: 650; color: var(--muted); margin-top: 2px; letter-spacing: 0; }
+#ttMeta { flex-wrap: wrap; }
+#ttRefreshBtn[disabled] { opacity: .6; cursor: progress; }
 
 /* ── Schedule / notices ────────────────────────────────────────────────── */
 .day-group { display: flex; flex-direction: column; gap: 8px; }

@@ -819,6 +819,29 @@
           ".validate": "!newData.exists() || data.val() === newData.val()"
         }
       },
+      "timetableApi": {
+        ".read": "auth != null",
+        ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
+        ".validate": "!newData.exists() || newData.hasChildren(['manualCooldownMin', 'autoMaxAgeMin', 'dailyRefreshTime'])",
+        "manualCooldownMin": {
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 1440"
+        },
+        "autoMaxAgeMin": {
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 10080"
+        },
+        "dailyRefreshTime": {
+          ".validate": "newData.isString() && newData.val().matches(/^([01][0-9]|2[0-3]):[0-5][0-9]$/)"
+        },
+        "updatedAt": {
+          ".validate": "!newData.exists() || (newData.isNumber() && newData.val() >= now - 300000 && newData.val() <= now + 60000)"
+        },
+        "updatedBy": {
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
+        },
+        "$other": {
+          ".validate": "!newData.exists() || data.val() === newData.val()"
+        }
+      },
       "allowedReelsDomains": {
         ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('adminTabAccess').child('reels').child('subadmin').val() === true))",
         "$key": {
@@ -883,12 +906,64 @@
         ".read": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')",
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
         "$tab": {
-          ".validate": "($tab === 'overview' || $tab === 'approvals' || $tab === 'suggestions' || $tab === 'ontalk' || $tab === 'notices' || $tab === 'tabs' || $tab === 'studentids' || $tab === 'access' || $tab === 'audit' || $tab === 'timetable' || $tab === 'userlimits' || $tab === 'messages' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'notices_send' || $tab === 'notices_edit' || $tab === 'notices_delete' || $tab === 'suggestions_reply' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'studentids_requests' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_approve' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate')",
+          ".validate": "($tab === 'overview' || $tab === 'approvals' || $tab === 'suggestions' || $tab === 'ontalk' || $tab === 'notices' || $tab === 'tabs' || $tab === 'studentids' || $tab === 'access' || $tab === 'audit' || $tab === 'timetable' || $tab === 'timetable_edit' || $tab === 'userlimits' || $tab === 'messages' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'notices_send' || $tab === 'notices_edit' || $tab === 'notices_delete' || $tab === 'suggestions_reply' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'studentids_requests' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_approve' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate')",
           "$role": {
             ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
-            ".validate": "($tab === 'overview' || $tab === 'approvals' || $tab === 'suggestions' || $tab === 'ontalk' || $tab === 'notices' || $tab === 'tabs' || $tab === 'studentids' || $tab === 'access' || $tab === 'audit' || $tab === 'timetable' || $tab === 'userlimits' || $tab === 'messages' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'notices_send' || $tab === 'notices_edit' || $tab === 'notices_delete' || $tab === 'suggestions_reply' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'studentids_requests' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_approve' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate') && ($role === 'subadmin' || ($role === 'studentcouncil' && !($tab === 'tabs' || $tab === 'timetable' || $tab === 'userlimits' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'messages' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'audit' || $tab === 'notices_delete' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate'))) && newData.isBoolean()"
+            ".validate": "($tab === 'overview' || $tab === 'approvals' || $tab === 'suggestions' || $tab === 'ontalk' || $tab === 'notices' || $tab === 'tabs' || $tab === 'studentids' || $tab === 'access' || $tab === 'audit' || $tab === 'timetable' || $tab === 'timetable_edit' || $tab === 'userlimits' || $tab === 'messages' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'notices_send' || $tab === 'notices_edit' || $tab === 'notices_delete' || $tab === 'suggestions_reply' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'studentids_requests' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_approve' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate') && ($role === 'subadmin' || ($role === 'studentcouncil' && !($tab === 'tabs' || $tab === 'timetable' || $tab === 'timetable_edit' || $tab === 'timetable_edit' || $tab === 'userlimits' || $tab === 'accounts' || $tab === 'reels' || $tab === 'screentime' || $tab === 'settings' || $tab === 'messages' || $tab === 'access_ban' || $tab === 'access_timeout' || $tab === 'ontalk_suspend' || $tab === 'ontalk_restrict' || $tab === 'audit' || $tab === 'notices_delete' || $tab === 'suggestions_delete' || $tab === 'studentids_index' || $tab === 'schedule_moderate' || $tab === 'info_moderate' || $tab === 'chat_moderate' || $tab === 'reels_moderate'))) && newData.isBoolean()"
           }
         }
+      }
+    },
+    "timetable": {
+      ".read": "auth != null",
+      ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('adminTabAccess').child('timetable_edit').child('subadmin').val() === true))",
+      ".validate": "newData.hasChildren(['schoolName', 'updatedAt', 'updatedBy', 'updatedByRole', 'weeks'])",
+      "schoolName": {
+        ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 60"
+      },
+      "updatedAt": {
+        ".validate": "newData.isNumber() && newData.val() >= now - 300000 && newData.val() <= now + 60000"
+      },
+      "updatedBy": {
+        ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64 && newData.val() === auth.uid"
+      },
+      "updatedByRole": {
+        ".validate": "(newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')"
+      },
+      "manualEdited": {
+        ".validate": "newData.isBoolean()"
+      },
+      "weeks": {
+        "$week": {
+          ".validate": "$week === '0' || $week === '1'",
+          "classes": {
+            "$class": {
+              "periods": {
+                "$day": {
+                  ".validate": "$day === '월' || $day === '화' || $day === '수' || $day === '목' || $day === '금'",
+                  "$period": {
+                    ".validate": "!newData.exists() || (($period === '1' || $period === '2' || $period === '3' || $period === '4' || $period === '5' || $period === '6' || $period === '7' || $period === '8' || $period === '9' || $period === '10' || $period === '11' || $period === '12') && newData.hasChildren(['lesson']) && newData.child('lesson').isString() && newData.child('lesson').val().length >= 1 && newData.child('lesson').val().length <= 40 && (!newData.child('teacher').exists() || (newData.child('teacher').isString() && newData.child('teacher').val().length <= 20)))"
+                  }
+                }
+              },
+              "homeroom": {
+                ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"
+              },
+              "updatedAt": {
+                ".validate": "newData.isNumber() && newData.val() >= now - 300000 && newData.val() <= now + 60000"
+              },
+              "updatedBy": {
+                ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64 && newData.val() === auth.uid"
+              },
+              "$other": {
+                ".validate": "!newData.exists() || data.val() === newData.val()"
+              }
+            }
+          }
+        }
+      },
+      "$other": {
+        ".validate": "!newData.exists() || data.val() === newData.val()"
       }
     },
     "screenTime": {

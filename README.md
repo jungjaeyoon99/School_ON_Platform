@@ -36,7 +36,7 @@
 | 2026-12-12 11:05 · 건의함 답변·ON톡 열람·운영 기록 추가 전 (`74e1f2c`) | `backups/20261212-1105-pre-suggestions-ontalk-view/` (작업 사본 · `.gitignore`) + git 태그 **`pre-suggestions-ontalk-view-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1105-pre-suggestions-ontalk-view/` (비공개, 커밋 `2a1a77d`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 
 | 2026-12-12 12:45 · admin 전권·탭 접근 관리·admin 자동 승인 추가 전 (`f777d89`) | `backups/20261212-1245-pre-admin-tab-access/` (작업 사본 · `.gitignore`) + git 태그 **`pre-admin-tab-access-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1245-pre-admin-tab-access/` (비공개, 커밋 `9e661dc`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
-| 2026-12-12 14:15 · 기본값 전체 OFF·권한 세분화·admin 강제 접근 전 (`ab190da`) | `backups/20261212-1415-pre-default-off-itemize/` (작업 사본 · `.gitignore`) + git 태그 **`pre-default-off-itemize-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1415-pre-default-off-itemize/` (비공개) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 14:15 · 기본값 전체 OFF·권한 세분화·admin 강제 접근 전 (`ab190da`) | `backups/20261212-1415-pre-default-off-itemize/` (작업 사본 · `.gitignore`) + git 태그 **`pre-default-off-itemize-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1415-pre-default-off-itemize/` (비공개, 커밋 `e22ccc7`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
 사이트로 배포되지 않는 보관용입니다.

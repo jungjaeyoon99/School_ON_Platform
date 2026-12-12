@@ -744,6 +744,8 @@
     const pending = requests.filter((r) => r.status === 'pending');
     const annual = C.settings().annualStudentIdReset || {};
     const canEdit = S().role === 'admin' || S().role === 'subadmin';
+    // 계층 보호: 자기보다 높거나 같은 역할의 요청은 처리 버튼을 주지 않는다 (규칙에서도 거부)
+    const canHandleReq = (r) => C.isAdmin() || C.rank(S().role) > C.rank(roleOf(r.uid));
 
     host.innerHTML = panelHead('학번 관리', '학번을 조회·수정하고, 학생이 요청한 학번 변경을 승인합니다.') + `
       <div class="admin-grid">
@@ -778,9 +780,10 @@
                 </div>
                 <div class="sub">${U.esc(r.reason || '사유 없음')} · ${U.esc(U.rel(r.createdAt))}</div>
               </div>
-              ${r.status === 'pending' ? `
+              ${r.status === 'pending' && canHandleReq(r) ? `
                 <button class="btn btn-sm btn-primary" type="button" data-req-approve="${U.esc(r.uid)}">승인</button>
-                <button class="btn btn-sm btn-ghost" type="button" data-req-reject="${U.esc(r.uid)}">거절</button>` : ''}
+                <button class="btn btn-sm btn-ghost" type="button" data-req-reject="${U.esc(r.uid)}">거절</button>`
+                : (r.status === 'pending' ? '<span class="badge badge-lav">🔒 상위 권한 요청</span>' : '')}
             </div>`).join('') : empty('🪪', '학번 변경 요청이 없습니다.')}
         </div>
       </div>`;

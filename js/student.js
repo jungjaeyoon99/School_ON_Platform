@@ -294,6 +294,8 @@
       if (/permission_denied/i.test(String(err && err.message))) {
         rulesWarning = '⚠️ Firebase 보안 규칙(database.rules.json)이 아직 게시되지 않았거나 예전 버전입니다. ' +
           'Firebase Console → Realtime Database → 규칙에서 게시해야 가입·승인이 정상 동작합니다.';
+        /* 로그인 뒤에는 로그인 화면이 숨겨져 있어 배너가 안 보인다 — 토스트로도 알린다. */
+        if ($('#appRoot') && !$('#appRoot').hidden) U.toast(rulesWarning, 'error');
       }
     }
     renderRulesWarning();

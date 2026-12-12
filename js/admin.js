@@ -583,11 +583,12 @@
      admin 계정 자신은 어떤 전환 버튼도 붙이지 않는다(거절·대기 불가). */
   function approvalRow(u, actionable) {
     const info = U.parseStudentId(u.studentId);
-    const auto = u.autoApproved === true || u.approvedByRole === 'auto';
+    const st = u.status || 'approved';
+    /* 대기로 되돌린 계정은 지난 자동 승인 배지를 달지 않는다(상태와 어긋나 보이지 않게). */
+    const auto = st !== 'pending' && (u.autoApproved === true || u.approvedByRole === 'auto');
     const sidLine = info ? U.esc(info.fullLabel)
       : (u.studentId ? `<span class="mono">${U.esc(String(u.studentId))}</span>`
                      : '<span class="badge badge-danger">학번 미등록</span>');
-    const st = u.status || 'approved';
     const canFlip = S().role === 'admin' && roleOf(u.uid) !== 'admin';
     const flip = (to, label, cls) => `<button class="btn btn-sm ${cls}" type="button" data-flip="${U.escAttr(u.uid)}" data-flip-to="${to}">${label}</button>`;
     let actions = '';

@@ -2718,14 +2718,27 @@
       const uid = await store.db.get('/studentIds/' + value);
       return uid ? [uid] : [];
     }
-    const users = allUsers && Object.keys(allUsers).length ? allUsers : (await store.db.get('/users')) || {};
-    return Object.keys(users).filter((uid) => {
-      const u = users[uid] || {};
+    /* 2026-12-12 — 부관리자는 /users 목록을 읽을 수 없어, 학번 색인(/studentIds)으로 대상을 고른다.
+       학번 5자리는 학년(1)·반(2)·번호(2)이므로 프로필을 열지 않고도 학년·반을 알 수 있다. */
+    const users = allUsers && Object.keys(allUsers).length ? allUsers : null;
+    if (users) {
+      return Object.keys(users).filter((uid) => {
+        const u = users[uid] || {};
+        if (type === 'all') return true;
+        if (type === 'grade') return Number(u.grade) === Number(value);
+        if (type === 'class') return `${u.grade}-${u.classNum}` === value;
+        return false;
+      });
+    }
+    const sids = (await store.db.get('/studentIds')) || {};
+    const wantClass = type === 'class' ? String(value).split('-') : null;
+    return Object.keys(sids).filter((sid) => {
+      if (!/^\d{5}$/.test(sid)) return false;
       if (type === 'all') return true;
-      if (type === 'grade') return Number(u.grade) === Number(value);
-      if (type === 'class') return `${u.grade}-${u.classNum}` === value;
+      if (type === 'grade') return sid[0] === String(value);
+      if (wantClass) return sid[0] === wantClass[0] && sid[1] === wantClass[1];
       return false;
-    });
+    }).map((sid) => sids[sid]).filter(Boolean);
   }
 
   /* ══ accounts ═══════════════════════════════════════════════════════ */

@@ -30,10 +30,11 @@
         return ref.key;
       },
       remove: async (path) => dbSdk.ref(path).remove(),
-      watch: (path, cb) => {
+      watch: (path, cb, onErr) => {
         const ref = dbSdk.ref(path);
         const handler = (snap) => cb(snap.val());
-        ref.on('value', handler);
+        const fail = (err) => { if (typeof onErr === 'function') onErr(err); };
+        ref.on('value', handler, fail);
         return () => ref.off('value', handler);
       },
       getQuery: async (path, opts) => {

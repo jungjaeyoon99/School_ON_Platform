@@ -147,10 +147,16 @@
       }
 
       signupWait.uid = user.uid;
+      // roles/{uid} 가 이미 admin 이면 가입 즉시 스스로 승인한다 (관리자가 콘솔에서 역할을 먼저 준 경우).
+      const myRole = await store.db.get('/roles/' + user.uid).catch(() => null);
+      const selfAdmin = myRole === 'admin';
       // 자동 승인이 켜져 있으면 처음부터 승인 상태로 만든다.
       // 값을 읽지 못했거나 없으면 pending — 문을 여는 쪽이 아니라 막는 쪽으로 실패한다.
-      const autoApprove = await C.readAutoApproveFlag(4000);
-      if (autoApprove) {
+      const autoApprove = selfAdmin ? false : await C.readAutoApproveFlag(4000);
+      if (selfAdmin) {
+        Object.assign(profile, C.adminSelfApprovalPatch(user.uid));
+        delete profile.autoApproved;
+      } else if (autoApprove) {
         const now = Date.now();
         profile.status = 'approved';
         profile.statusUpdatedAt = now;
@@ -168,14 +174,17 @@
         try {
           await store.db.set('/users/' + user.uid, profile);
         } catch (profileErr) {
-          /* 자동 승인 규칙(autoApprove)이 아직 게시되지 않은 경우: 가입을 막지 않고 대기(pending)로 다시 접수한다. */
-          if (profile.autoApproved && isPermission(profileErr)) {
+          /* 자동 승인 규칙(autoApprove)·관리자 자동 승인 규칙이 아직 게시되지 않은 경우:
+             가입을 막지 않고 대기(pending)로 다시 접수한다. */
+          if ((profile.autoApproved || selfAdmin) && isPermission(profileErr)) {
             profile.status = 'pending';
             profile.statusUpdatedAt = Date.now();
             delete profile.approvedAt;
             delete profile.approvedBy;
             delete profile.approvedByRole;
             delete profile.autoApproved;
+            delete profile.statusBy;
+            delete profile.statusByRole;
             await store.db.set('/users/' + user.uid, profile);
             autoDowngraded = true;
           } else throw profileErr;
@@ -203,7 +212,9 @@
         btn.disabled = false; btn.textContent = '학번으로 가입하기';
         releaseGate();
         if (autoDowngraded) {
-          U.toast('자동 승인 설정이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다.', 'error');
+          U.toast(selfAdmin
+            ? '관리자 자동 승인 규칙이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다. 규칙을 게시한 뒤 로그인하면 자동으로 승인됩니다.'
+            : '자동 승인 설정이 아직 서버에 적용되지 않아, 승인 대기로 접수했습니다.', 'error');
         }
       }
     });
@@ -335,6 +346,9 @@
         S().profile = signupWait.profile;
       }
       signupWait = null;
+
+      // roles/{uid} 가 admin 이면 대기 화면을 거치지 않고 바로 승인 상태로 보정한다.
+      if (S().role === 'admin') { try { await C.ensureAdminApproval(user.uid); } catch (e) { console.warn(e); } }
 
       // 회원가입 승인: 승인 대기/거절 계정은 앱을 열지 않고 대기 화면을 보여 준다.
       // (status 가 없는 기존 계정은 C.myStatus() 가 'approved' 로 본다)

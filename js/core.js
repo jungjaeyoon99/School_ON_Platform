@@ -31,6 +31,8 @@
     settings: null,
     ip: 'unknown',
     ready: false,
+    tabAccess: null,        // /settings/adminTabAccess (관리자 콘솔 탭 접근 · 실시간)
+    tabAccessUnsub: null,
     screen: { seconds: 0, limitMin: 0, extraMin: 0, label: '', timer: null, locked: false },
     approval: { unsub: null },
   };
@@ -211,6 +213,67 @@
     return TABS.filter((t) => tabEnabled(t.key) || (t.staffOnly && isStaff()));
   }
 
+  /* ── 관리자 콘솔 탭 접근 (/settings/adminTabAccess) ────────────────────
+     관리자가 탭마다 subadmin·studentcouncil 의 접근을 켜고 끈다. admin 은 항상 허용.
+     값이 없으면 호출한 쪽(admin.js)이 역할 기본값을 쓴다 → null 을 돌려준다. */
+  const ADMIN_TAB_ROLES = ['subadmin', 'studentcouncil'];
+  function adminTabAccessMap() {
+    const live = state.tabAccess;
+    if (isObj(live)) return live;
+    const fromSettings = settings().adminTabAccess;
+    return isObj(fromSettings) ? fromSettings : {};
+  }
+  function adminTabAccessValue(tabKey, roleArg) {
+    const role = roleArg || state.role;
+    if (!tabKey) return null;
+    if (role === 'admin') return true;
+    if (ADMIN_TAB_ROLES.indexOf(role) < 0) return false;
+    const entry = adminTabAccessMap()[tabKey];
+    const value = isObj(entry) ? entry[role] : undefined;
+    return typeof value === 'boolean' ? value : null;
+  }
+  function watchAdminTabAccess(cb) {
+    if (!state.store) return () => {};
+    if (typeof state.tabAccessUnsub === 'function') {
+      try { state.tabAccessUnsub(); } catch (e) { /* ignore */ }
+    }
+    const off = state.store.db.watch('/settings/adminTabAccess', (value) => {
+      state.tabAccess = isObj(value) ? value : {};
+      if (typeof cb === 'function') cb(state.tabAccess);
+    }, (err) => {
+      /* 규칙이 아직 게시되지 않았거나 읽기 권한이 없으면 기본값으로 동작한다. */
+      console.warn('adminTabAccess watch failed', err);
+      state.tabAccess = null;
+      if (typeof cb === 'function') cb({});
+    });
+    state.tabAccessUnsub = off;
+    return off;
+  }
+  async function setAdminTabAccess(tabKey, role, on) {
+    if (!state.user) throw new Error('로그인이 필요합니다.');
+    if (state.role !== 'admin') throw new Error('탭 접근은 관리자만 바꿀 수 있습니다.');
+    if (!tabKey) throw new Error('탭을 찾을 수 없습니다.');
+    if (ADMIN_TAB_ROLES.indexOf(role) < 0) throw new Error('관리자는 항상 접근할 수 있습니다.');
+    await state.store.db.set('/settings/adminTabAccess/' + tabKey + '/' + role, on === true);
+    const next = JSON.parse(JSON.stringify(adminTabAccessMap()));
+    next[tabKey] = next[tabKey] || {};
+    next[tabKey][role] = on === true;
+    state.tabAccess = next;
+    await pushAudit('adminTabAccess', 'settings/adminTabAccess/' + tabKey, { role, on: on === true });
+    return next;
+  }
+  async function clearAdminTabAccess(tabKey, role) {
+    if (!state.user) throw new Error('로그인이 필요합니다.');
+    if (state.role !== 'admin') throw new Error('탭 접근은 관리자만 바꿀 수 있습니다.');
+    if (!tabKey || ADMIN_TAB_ROLES.indexOf(role) < 0) throw new Error('잘못된 대상입니다.');
+    await state.store.db.remove('/settings/adminTabAccess/' + tabKey + '/' + role);
+    const next = JSON.parse(JSON.stringify(adminTabAccessMap()));
+    if (next[tabKey]) { delete next[tabKey][role]; if (!Object.keys(next[tabKey]).length) delete next[tabKey]; }
+    state.tabAccess = next;
+    await pushAudit('adminTabAccess', 'settings/adminTabAccess/' + tabKey, { role, reset: true });
+    return next;
+  }
+
   /* ── roles ───────────────────────────────────────────────────────────── */
   function rank(role) { return U.roleRank(role); }
   function isStaff() { return rank(state.role) >= 1; }
@@ -218,6 +281,7 @@
   function canModerateAuthor(authorRole) { return isStaff() && (state.role === 'admin' || rank(state.role) > rank(authorRole || 'user')); }
   function canActOn(targetRole, action) {
     if (!isStaff()) return false;
+    if ((targetRole || 'user') === 'admin') return false;   // admin 계정에는 어떤 제한도 걸 수 없다
     if (rank(state.role) <= rank(targetRole || 'user')) return false;
     if (action === 'ban' || action === 'ipBan') return state.role === 'admin' || state.role === 'subadmin';
     if (action === 'unban') return true;
@@ -264,6 +328,30 @@
   }
 
   /* ── session ─────────────────────────────────────────────────────────── */
+  /* roles/{uid} === 'admin' 인 계정은 승인 절차 없이 스스로 승인된 상태로 둔다.
+     관리자가 콘솔에서 역할을 먼저 주고 가입하는 경우에도 대기 화면에 걸리지 않게,
+     세션을 읽을 때마다(로그인·새로고침) 빠진 승인 흔적을 채운다. */
+  function adminSelfApprovalPatch(uid) {
+    const now = Date.now();
+    return {
+      status: 'approved',
+      statusUpdatedAt: now,
+      statusBy: uid,
+      statusByRole: 'admin',
+      approvedAt: now,
+      approvedBy: uid,
+      approvedByRole: 'admin',
+    };
+  }
+  async function ensureAdminApproval(uid) {
+    if (!uid || state.role !== 'admin') return false;
+    if (profileStatus(state.profile) === 'approved') return false;
+    const patch = adminSelfApprovalPatch(uid);
+    await withTimeout(state.store.db.update('/users/' + uid, patch), 10000, '관리자 승인 상태를 저장하지 못했습니다. Firebase 보안 규칙을 확인해 주세요.');
+    state.profile = Object.assign({}, state.profile || {}, patch);
+    return true;
+  }
+
   async function loadSession(user) {
     state.user = user;
     const [profile, role] = await Promise.all([
@@ -272,6 +360,8 @@
     ]);
     state.profile = profile;
     state.role = role;
+    /* 승인 상태 보정은 로그인을 막지 않는다 — 실패하면 기존 흐름(대기 화면) 그대로. */
+    try { await ensureAdminApproval(user.uid); } catch (e) { console.warn('admin self-approval failed', e); }
     await loadSettings();
     state.ready = true;
     return state;
@@ -492,6 +582,7 @@
       await this.audit('restore', path, record);
     },
     async timeout(uid, minutes, reason, targetRole) {
+      if ((targetRole || 'user') === 'admin') throw new Error('관리자 계정에는 시간 제한을 걸 수 없습니다.');
       if (!canActOn(targetRole || 'user', 'timeout')) throw new Error('이 사용자를 제한할 권한이 없습니다.');
       if (uid === state.user.uid) throw new Error('자기 자신은 제한할 수 없습니다.');
       const until = Date.now() + Math.max(1, Number(minutes || 10)) * 60000;
@@ -500,6 +591,7 @@
       return until;
     },
     async banUid(uid, minutes, reason, targetRole) {
+      if ((targetRole || 'user') === 'admin') throw new Error('관리자 계정은 차단할 수 없습니다.');
       if (!canActOn(targetRole || 'user', 'ban')) throw new Error('이 사용자를 차단할 권한이 없습니다.');
       if (uid === state.user.uid) throw new Error('자기 자신은 차단할 수 없습니다.');
       const until = Number(minutes) > 0 ? Date.now() + Number(minutes) * 60000 : 0;
@@ -1046,7 +1138,8 @@
     guard, fetchIp, ipKey, logAccess, screenTime, effectiveLimit, mod, withTimeout,
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, setSignupStatus,
-    autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers,
+    autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers, ensureAdminApproval, adminSelfApprovalPatch,
+    adminTabAccessMap, adminTabAccessValue, watchAdminTabAccess, setAdminTabAccess, clearAdminTabAccess, ADMIN_TAB_ROLES,
     suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,
     ontalk, ontalkCfg, loadOntalkSettings, ONTALK_MIN_INVITEES,
     sortBy: U.sortBy,

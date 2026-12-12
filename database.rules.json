@@ -34,13 +34,13 @@
           ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^[0-9]{5}$/) && (data.val() === newData.val() || (((!data.exists() || data.val() === '') && root.child('studentIds').child(newData.val()).val() === auth.uid)) || ((root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && root.child('studentIds').child(newData.val()).val() === $uid)))"
         },
         "grade": {
-          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 6"
+          ".validate": "(newData.isNumber() && newData.val() >= 0 && newData.val() <= 6) && (newData.val() === data.val() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || (!root.child('users').child($uid).child('studentId').exists() || root.child('users').child($uid).child('studentId').val() === ''))"
         },
         "classNum": {
-          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 30"
+          ".validate": "(newData.isNumber() && newData.val() >= 0 && newData.val() <= 30) && (newData.val() === data.val() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || (!root.child('users').child($uid).child('studentId').exists() || root.child('users').child($uid).child('studentId').val() === ''))"
         },
         "number": {
-          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 60"
+          ".validate": "(newData.isNumber() && newData.val() >= 0 && newData.val() <= 60) && (newData.val() === data.val() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') || (!root.child('users').child($uid).child('studentId').exists() || root.child('users').child($uid).child('studentId').val() === ''))"
         },
         "status": {
           ".validate": "newData.isString() && (newData.val() === 'pending' || newData.val() === 'approved' || newData.val() === 'rejected') && ((!data.exists() && (newData.val() === 'pending' || (newData.val() === 'approved' && root.child('settings').child('signupApproval').child('autoApprove').val() === true))) || (data.exists() && (newData.val() === data.val() || ((newData.val() === 'approved' || newData.val() === 'rejected') && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true))))))"
@@ -58,16 +58,16 @@
           ".validate": "newData.isNumber() && newData.val() > 0"
         },
         "statusBy": {
-          ".validate": "newData.isString() && newData.val().length <= 64 && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "statusByRole": {
-          ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil') && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "approvedAt": {
           ".validate": "newData.isNumber() && newData.val() > 0 && ((root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true)) || root.child('settings').child('signupApproval').child('autoApprove').val() === true)"
         },
         "approvedBy": {
-          ".validate": "newData.isString() && newData.val().length <= 64 && ((root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true)) || root.child('settings').child('signupApproval').child('autoApprove').val() === true)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "approvedByRole": {
           ".validate": "(newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'auto') && ((root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && root.child('settings').child('signupApproval').child('roles').child('subadmin').val() === true) || (root.child('roles').child(auth.uid).val() === 'studentcouncil' && root.child('settings').child('signupApproval').child('roles').child('studentcouncil').val() === true)) || root.child('settings').child('signupApproval').child('autoApprove').val() === true)"
@@ -85,7 +85,7 @@
           ".validate": "newData.isNumber() && newData.val() > 0 && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')"
         },
         "studentIdUpdatedBy": {
-          ".validate": "newData.isString() && newData.val().length <= 64 && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -96,8 +96,8 @@
       ".read": "auth != null",
       "$sid": {
         ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil' || (!data.exists() && newData.val() === auth.uid))",
-        ".validate": "!newData.exists() || (newData.isString() && newData.val().length > 5)",
-        ".read": true
+        ".validate": "!newData.exists() || (newData.isString() && newData.val().matches(/^[A-Za-z0-9_-]{6,64}$/))",
+        ".read": "auth != null"
       }
     },
     "studentIdRequests": {
@@ -119,7 +119,7 @@
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 120)"
         },
         "status": {
-          ".validate": "newData.val() === 'pending' || newData.val() === 'approved' || newData.val() === 'rejected' || newData.val() === 'resolved-manual'"
+          ".validate": "(newData.val() === 'pending' || newData.val() === 'approved' || newData.val() === 'rejected' || newData.val() === 'resolved-manual') && (newData.val() === 'pending' || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil')) && (!data.exists() || newData.val() === data.val() || (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "kind": {
           ".validate": "!newData.exists() || newData.val() === 'manual' || newData.val() === 'annual'"
@@ -134,7 +134,7 @@
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "resolvedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -171,19 +171,19 @@
           ".validate": "!newData.exists() || newData.isBoolean()"
         },
         "deletedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "deletedByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
         },
         "deletedAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "restoredBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "restoredByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "restoredAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -192,7 +192,7 @@
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "editedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -230,19 +230,19 @@
             ".validate": "!newData.exists() || newData.isBoolean()"
           },
           "deletedBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "deletedByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
           },
           "deletedAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
           },
           "restoredBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "restoredByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "restoredAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -251,7 +251,7 @@
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
           },
           "editedBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "time": {
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 20)"
@@ -292,19 +292,19 @@
           ".validate": "!newData.exists() || newData.isBoolean()"
         },
         "deletedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "deletedByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
         },
         "deletedAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "restoredBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "restoredByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "restoredAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -313,7 +313,7 @@
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "editedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "color": {
           ".validate": "!newData.exists() || (newData.val() === 'lavender' || newData.val() === 'sage' || newData.val() === 'sand' || newData.val() === 'ink' || newData.val() === 'plain')"
@@ -353,19 +353,19 @@
           ".validate": "!newData.exists() || newData.isBoolean()"
         },
         "deletedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "deletedByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
         },
         "deletedAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "restoredBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "restoredByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "restoredAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -410,10 +410,10 @@
             ".validate": "!newData.exists() || newData.isBoolean()"
           },
           "deletedBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "deletedByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
           },
           "deletedAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -422,10 +422,10 @@
             ".validate": "!newData.exists() || data.val() === newData.val()"
           },
           "restoredBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "restoredByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "restoredAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -463,10 +463,10 @@
           ".validate": "!newData.exists() || newData.isBoolean()"
         },
         "deletedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "deletedByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil' || newData.val() === 'user'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil') || (newData.val() === 'user' && !root.child('roles').child(auth.uid).exists()))"
         },
         "deletedAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -475,10 +475,10 @@
           ".validate": "!newData.exists() || data.val() === newData.val()"
         },
         "restoredBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "restoredByRole": {
-          ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "restoredAt": {
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -490,7 +490,7 @@
       "$mid": {
         ".read": "auth != null && root.child('inbox').child(auth.uid).child($mid).exists()",
         ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
-        ".validate": "!newData.exists() || (newData.hasChildren(['title', 'body', 'fromUid']) && newData.child('title').isString() && newData.child('title').val().length <= 120 && newData.child('body').isString() && newData.child('body').val().length <= 3000)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['title', 'body', 'fromUid']) && newData.child('title').isString() && newData.child('title').val().length <= 120 && newData.child('body').isString() && newData.child('body').val().length <= 3000 && newData.child('fromUid').val() === auth.uid)",
         "readBy": {
           "$reader": {
             ".write": "auth != null && auth.uid === $reader",
@@ -504,13 +504,13 @@
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 3000"
         },
         "fromUid": {
-          ".validate": "newData.isString() && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "fromName": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"
         },
         "byRole": {
-          ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil')"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "createdAt": {
           ".validate": "newData.isNumber() && newData.val() > 0 && (!data.exists() || newData.val() === data.val())"
@@ -538,13 +538,13 @@
         ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
         ".validate": "newData.hasChildren(['uid', 'at', 'ip']) && newData.child('uid').isString() && newData.child('uid').val().length <= 64 && newData.child('at').isNumber() && newData.child('at').val() <= now + 120000 && newData.child('at').val() >= now - 3600000 && newData.child('ip').isString() && newData.child('ip').val().length <= 64",
         "uid": {
-          ".validate": "newData.isString() && newData.val().length <= 64"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "ip": {
           ".validate": "newData.isString() && newData.val().length <= 64"
         },
         "at": {
-          ".validate": "newData.isNumber()"
+          ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 120000 && newData.val() >= now - 3600000"
         },
         "studentId": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 5)"
@@ -561,7 +561,7 @@
       ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
       "$id": {
         ".write": "auth != null && !data.exists() && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin' || root.child('roles').child(auth.uid).val() === 'studentcouncil') && newData.child('by').val() === auth.uid",
-        ".validate": "newData.hasChildren(['type', 'by', 'at'])",
+        ".validate": "newData.hasChildren(['type', 'by', 'at']) && newData.child('by').val() === auth.uid",
         "type": {
           ".validate": "(newData.val() === 'signupApprove' || newData.val() === 'signupReject' || newData.val() === 'softDelete' || newData.val() === 'restore' || newData.val() === 'timeout' || newData.val() === 'banUid' || newData.val() === 'banIp' || newData.val() === 'unbanUid' || newData.val() === 'unbanIp' || newData.val() === 'clearTimeout' || newData.val() === 'ontalkRoomCreate' || newData.val() === 'ontalkRoomApprove' || newData.val() === 'ontalkRoomReject' || newData.val() === 'ontalkRoomSuspend' || newData.val() === 'ontalkRoomResume' || newData.val() === 'ontalkRoomDelete' || newData.val() === 'ontalkRoomTimeout' || newData.val() === 'ontalkRoomForceCreate' || newData.val() === 'ontalkRestrict' || newData.val() === 'ontalkUnrestrict') && (!data.exists() || newData.val() === data.val())"
         },
@@ -569,10 +569,10 @@
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 200 && (!data.exists() || newData.val() === data.val())"
         },
         "by": {
-          ".validate": "newData.isString() && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "byRole": {
-          ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil') && (!data.exists() || newData.val() === data.val())"
+          ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
         },
         "at": {
           ".validate": "newData.isNumber() && newData.val() > 0 && (!data.exists() || newData.val() === data.val())"
@@ -599,10 +599,10 @@
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 120)"
           },
           "by": {
-            ".validate": "newData.isString() && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "byRole": {
-            ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil') && (!data.exists() || newData.val() === data.val())"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin'))"
           },
           "at": {
             ".validate": "newData.isNumber() && newData.val() > 0 && (!data.exists() || newData.val() === data.val())"
@@ -615,7 +615,7 @@
       "ip": {
         "$ipkey": {
           ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || (root.child('roles').child(auth.uid).val() === 'subadmin' && (!data.exists() || data.child('byRole').val() !== 'admin')))",
-          ".validate": "!newData.exists() || newData.hasChildren(['by', 'byRole', 'at'])",
+          ".validate": "!newData.exists() || (newData.hasChildren(['by', 'byRole', 'at']) && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin')     || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')) && newData.child('by').val() === auth.uid && newData.child('at').isNumber())",
           ".read": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
           "ip": {
             ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
@@ -627,10 +627,10 @@
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 120)"
           },
           "by": {
-            ".validate": "newData.isString() && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "byRole": {
-            ".validate": "newData.isString() && (newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil') && (!data.exists() || newData.val() === data.val())"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin'))"
           },
           "at": {
             ".validate": "newData.isNumber() && newData.val() > 0 && (!data.exists() || newData.val() === data.val())"
@@ -646,7 +646,7 @@
       "classes": {
         "$classKey": {
           ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
-          ".validate": "!newData.exists() || newData.hasChildren(['reason', 'at'])",
+          ".validate": "!newData.exists() || (newData.hasChildren(['reason', 'at', 'by', 'byRole']) && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin')     || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')     || (newData.child('byRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil')) && newData.child('by').val() === auth.uid && newData.child('reason').isString())",
           "reason": {
             ".validate": "newData.isString() && newData.val().length <= 120"
           },
@@ -654,10 +654,10 @@
             ".validate": "newData.isNumber() && newData.val() > 0"
           },
           "by": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "byRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "$other": {
             ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -667,7 +667,7 @@
       "grades": {
         "$grade": {
           ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
-          ".validate": "!newData.exists() || newData.hasChildren(['reason', 'at'])",
+          ".validate": "!newData.exists() || (newData.hasChildren(['reason', 'at', 'by', 'byRole']) && ((newData.child('byRole').val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin')     || (newData.child('byRole').val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin')     || (newData.child('byRole').val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil')) && newData.child('by').val() === auth.uid && newData.child('reason').isString())",
           "reason": {
             ".validate": "newData.isString() && newData.val().length <= 120"
           },
@@ -675,10 +675,10 @@
             ".validate": "newData.isNumber() && newData.val() > 0"
           },
           "by": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "byRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "$other": {
             ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -703,19 +703,19 @@
             ".validate": "newData.isBoolean()"
           },
           "disabledBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "disabledByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "disabledAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
           },
           "updatedBy": {
-            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+            ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
           },
           "updatedByRole": {
-            ".validate": "!newData.exists() || ((newData.val() === 'admin' || newData.val() === 'subadmin' || newData.val() === 'studentcouncil'))"
+            ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin') || (newData.val() === 'subadmin' && root.child('roles').child(auth.uid).val() === 'subadmin') || (newData.val() === 'studentcouncil' && root.child('roles').child(auth.uid).val() === 'studentcouncil'))"
           },
           "updatedAt": {
             ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
@@ -760,7 +760,7 @@
           ".validate": "newData.isNumber() && newData.val() >= 0"
         },
         "by": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "byName": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 40)"
@@ -769,7 +769,7 @@
           ".validate": "!newData.exists() || (newData.isNumber() && newData.val() > 0)"
         },
         "stoppedBy": {
-          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64)"
+          ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
@@ -822,6 +822,9 @@
       },
       "padletUrl": {
         ".validate": "newData.isString() && newData.val().length <= 300"
+      },
+      "$other": {
+        ".validate": "!newData.exists() || data.val() === newData.val()"
       }
     },
     "screenTime": {
@@ -847,7 +850,7 @@
       }
     },
     "ipBlocks": {
-      ".read": "auth != null",
+      ".read": false,
       "$ipkey": {
         ".write": "auth != null && (root.child('roles').child(auth.uid).val() === 'admin' || root.child('roles').child(auth.uid).val() === 'subadmin')",
         "until": {
@@ -861,7 +864,8 @@
         },
         "$other": {
           ".validate": "!newData.exists() || data.val() === newData.val()"
-        }
+        },
+        ".read": "auth != null"
       }
     },
     "ontalk": {
@@ -978,9 +982,6 @@
             "$memberUid": {
               ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && ( root.child('roles').child(auth.uid).val() === 'admin' || ($memberUid === auth.uid && (data.exists()     || (!data.exists()         && root.child('ontalk').child('rooms').child($roomId).child('invites').child($memberUid).child('status').val() === 'accepted'))))",
               ".validate": "!newData.exists() || ((newData.val() === 'owner' || newData.val() === 'member') && (!data.exists() || newData.val() === data.val()))"
-            },
-            "$other": {
-              ".validate": "!newData.exists() || data.val() === newData.val()"
             }
           },
           "invites": {
@@ -999,18 +1000,12 @@
               "$other": {
                 ".validate": "!newData.exists() || data.val() === newData.val()"
               }
-            },
-            "$other": {
-              ".validate": "!newData.exists() || data.val() === newData.val()"
             }
           },
           "names": {
             "$memberUid": {
               ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && root.child('ontalk').child('rooms').child($roomId).exists() && ($memberUid === auth.uid || root.child('roles').child(auth.uid).val() === 'admin' || root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid)",
               ".validate": "!newData.exists() || (newData.isString() && newData.val().length >= 1 && newData.val().length <= 40 && (!data.exists() || newData.val() === data.val()))"
-            },
-            "$other": {
-              ".validate": "!newData.exists() || data.val() === newData.val()"
             }
           },
           "lastMessageAt": {
@@ -1058,10 +1053,10 @@
               ".validate": "newData.isBoolean()"
             },
             "deletedBy": {
-              ".validate": "newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid"
+              ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 64 && newData.val() === auth.uid)"
             },
             "deletedByRole": {
-              ".validate": "newData.val() === 'admin'"
+              ".validate": "!newData.exists() || ((newData.val() === 'admin' && root.child('roles').child(auth.uid).val() === 'admin'))"
             },
             "deletedAt": {
               ".validate": "newData.isNumber() && newData.val() > 0"
@@ -1082,9 +1077,6 @@
           "$role": {
             ".write": "auth != null && root.child('roles').child(auth.uid).val() === 'admin'",
             ".validate": "($role === 'subadmin' || $role === 'studentcouncil') && newData.isBoolean()"
-          },
-          "$other": {
-            ".validate": "!newData.exists() || data.val() === newData.val()"
           }
         },
         "chatHours": {
@@ -1173,9 +1165,6 @@
           "$roomId": {
             ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && ( root.child('roles').child(auth.uid).val() === 'admin' || ($uid === auth.uid && (data.exists()     || root.child('ontalk').child('rooms').child($roomId).child('members').child(auth.uid).exists())))",
             ".validate": "!newData.exists() || newData.val() === true"
-          },
-          "$other": {
-            ".validate": "!newData.exists() || data.val() === newData.val()"
           }
         }
       },
@@ -1185,9 +1174,6 @@
           "$roomId": {
             ".write": "auth != null && (root.child('users').child(auth.uid).child('status').val() !== 'pending' && root.child('users').child(auth.uid).child('status').val() !== 'rejected') && ( root.child('roles').child(auth.uid).val() === 'admin' || ($uid === auth.uid && data.exists()) || (!data.exists() && root.child('ontalk').child('rooms').child($roomId).child('createdBy').val() === auth.uid     && root.child('ontalk').child('rooms').child($roomId).child('invites').child($uid).child('status').val() === 'pending'))",
             ".validate": "!newData.exists() || (newData.hasChildren(['roomName', 'fromName', 'at']) && newData.child('roomName').isString() && newData.child('roomName').val().length >= 1 && newData.child('roomName').val().length <= 40 && newData.child('fromName').isString() && newData.child('fromName').val().length <= 40 && newData.child('at').isNumber() && newData.child('at').val() > 0)"
-          },
-          "$other": {
-            ".validate": "!newData.exists() || data.val() === newData.val()"
           }
         }
       }

@@ -32,6 +32,7 @@
 | 2026-12-11 22:17 · 대기 전원 승인·자동 승인 추가 전 (`0131ef8`) | `backups/20261211-2217-pre-bulk-approve/` (작업 사본, 저장소에는 올리지 않음 · `.gitignore`) + git 태그 **`pre-bulk-approve-20261211`** (GitHub에 푸시됨) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-11 23:35 · 규칙(validate) 강화 전 (`2b16c04`) | `backups/20261211-2335-pre-rules-hardening/` (작업 사본, 저장소에는 올리지 않음 · `.gitignore`) + git 태그 **`pre-rules-hardening-20261211`** (GitHub에 푸시됨) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-11 23:09 · ON톡 탭 추가 전 (`5d6dc7f`) | `backups/20261211-2309-pre-ontalk/` (작업 사본 · `.gitignore`) + git 태그 **`pre-ontalk-20261211`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261211-2309-pre-ontalk/` (비공개, 커밋 `4a94f09`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 10:10 · 규칙 게시 오류(와일드카드 중복) 수정·강화 전 (`4572feb`) | `backups/20261212-1010-pre-rules-wildcard-fix/` (작업 사본 · `.gitignore`) + git 태그 **`pre-rules-wildcard-fix-20261212`** | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).
@@ -281,7 +282,7 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 
 - 루트 기본값은 읽기/쓰기 모두 거부, 노드별로만 허용
 - `roles`는 **클라이언트에서 쓸 수 없음**(관리자 포함). Firebase Console에서만 변경 — 앱은 읽기만 합니다
-- `studentIds`는 **비어 있을 때 본인 UID로만** 1회 등록(중복 방지), 해제·재할당은 관리자·부관리자·학생회
+- `studentIds`는 **비어 있을 때 본인 UID로만** 1회 등록(중복 방지), 해제·재할당은 관리자·부관리자·학생회. 값은 UID 모양(영숫자·`_`·`-` 6~64자)만, 단건 읽기도 **로그인 사용자만**(비로그인 중복 조회 차단)
 - **회원가입 승인**: 프로필 생성은 `status: "pending"` 필수(승인된 상태로 만들거나 `status`를 빼고 만들 수 없음) — 단, **자동 승인이 켜져 있으면**(`/settings/signupApproval/autoApprove === true`) 가입 생성만 `approved` 허용. `approved`/`rejected` 전환은 관리자 또는 **권한을 켠** 부관리자·학생회만, 본인은 불가(자동 승인이 켜져 있어도 가입 후 자기 승인은 거부). 승인 전 계정은 채팅·공지·스케줄·정보·릴스·건의 **쓰기가 거부**(읽기는 그대로). `/users` 목록 읽기는 관리자 + 권한을 켠 부관리자·학생회, `/settings/signupApproval` 쓰기(`autoApprove`·`lastBulkApprove` 포함)는 관리자만.
 - **부분 갱신**: `users/$uid` 검증은 프로필 생성일 때만 `name`을 요구하고, 기존 계정의 `status`만 바꾸는 부분 갱신(여러 명을 한 번에 쓰는 multi-path `update()` 포함)은 그대로 통과합니다.
 - **모양 검증(validate)**: 글·프로필·설정 등 모든 노드에 **허용 필드 목록**을 두고, 타입·길이·범위·열거값을 확인합니다. 작성자(`authorUid`·`uid`·`fromUid`·`by`)·`createdAt`·`authorRole`은 한 번 쓰이면 바꿀 수 없고, 모르는 필드는 **새로 추가할 수만 없고**(기존에 있던 값은 그대로 둠) 새로 만드는 글·기록은 필수 항목이 빠지면 거부됩니다. 범위 예: 이름 40자·제목 120자·본문 5000자·채팅 500자, `grade` 0~6·`classNum` 0~30·`number` 0~60, 하루 스크린타임 0~1440분.
@@ -294,21 +295,28 @@ GitHub Pages는 정적 호스팅이라 파이썬을 실행할 수 없습니다. 
 - 관리자 기록 보호: `/access`, `/moderation`, `/screenTime`(전체), `/bans`(목록), 관리자 프로필은 **관리자만** 조회.
   부관리자·학생회는 관리자 계정을 조회·시간제한·차단할 수 없고, 관리자가 만든 차단 기록도 볼 수 없습니다.
 - 관리자가 설정한 탭(`updatedByRole: admin`)은 부관리자가 바꿀 수 없고, `/settings/tabs` 상위 쓰기도 차단됩니다.
-- `ipBlocks`는 IP 차단 잠금 표시용 최소 정보만 로그인 사용자에게 공개하고, 상세 차단 기록은 관리자만 봅니다.
+- `ipBlocks`는 IP 차단 잠금 표시용 최소 정보만 **자기 IP 키로 단건 조회**할 수 있고(목록 읽기는 거부), 상세 차단 기록은 관리자만 봅니다.
 - 탭 기능(`chat.send` 등)과 사용자별 차단(`blocks/chat_send`)을 **규칙에서도** 확인
 - 스크린타임·기간 한도·연간 학번 초기화·허용 학교는 관리자만 변경
 
 - **하드 삭제 금지 · 시각 위조 금지**: 공지·채팅·스케줄·정보·릴스·건의·ON톡 방·ON톡 메시지의 쓰기 규칙은 `newData.exists()` 를 요구합니다(삭제 요청 거부). `createdAt`·`at` 은 `now - 300000 ~ now + 60000` 창 + 불변.
+- **한 객체에 `$` 와일드카드는 하나만**: Firebase 는 같은 자리에 기본 규칙(`$a` + `$other`)을 두면 `Cannot have multiple default rules` 로 **게시를 거부**합니다. 중복이던 6곳(`rooms/{id}` 의 `members`·`invites`·`names`, `ontalk/settings/roles`, `userRooms/{uid}`, `ontalk/invites/{uid}`)은 와일드카드 하나만 남기고, 그 와일드카드의 validate 가 임의 키를 걸러 냅니다. `rules_lint.py` 가 이 구조와 게시를 막는 다른 문법(모르는 메서드·식별자, 미묘한 괄호, 검증 없는 쓰기 노드)을 검사합니다.
+- **신원·역할 위장 차단(필드 단위)**: 노드를 통째로 쓰지 않고 필드 하나만 골라 써도 `deletedBy`·`restoredBy`·`editedBy`·`fromUid`·`by`·`uid`·`statusBy`·`approvedBy`·`studentIdUpdatedBy` 는 **지금 로그인한 사람**이어야 하고, `deletedByRole`·`restoredByRole`·`byRole`·`updatedByRole`·`disabledByRole`·`statusByRole` 은 **그 사람의 실제 역할**과 같아야 합니다(학생은 `user`). 차단·이용 제한 기록도 `by`/`byRole` 없이는 만들 수 없습니다.
+- **학번·프로필 잠금**: 학번 변경 요청의 `status` 는 학생이 스스로 `approved` 로 바꿀 수 없고(직원만 전이), 등록이 끝난 프로필의 `grade`·`classNum`·`number` 는 학생이 스스로 못 바꿉니다(학번 등록 전이거나 직원일 때만). 이름은 학생이 고칠 수 있게 남겨 두었습니다.
+- **모르는 설정 키 차단**: `/settings` 아래에 규칙에 없는 키를 새로 만드는 쓰기는 거부됩니다(기존 값 유지·삭제는 허용).
 - **ON톡**: `/ontalk` 는 루트에서 읽기/쓰기 모두 거부이고, 방은 **개설(`!data.exists()`)** 과 **자식 경로별 쓰기**로만 나뉩니다 — 방 전체를 덮어쓰는 쓰기는 만들 수 없습니다. `state`·`approval`·`timeout`·`counts` 는 **객체 단위**로만 써서 사유·시각·승인자·카운터를 함께 검증하고, 상태 전이는 위 표의 경로만 허용합니다. 방 이름 40자·메시지 500자·사유 200자, `invites` 총원은 개설 시 2~20, `counts.accepted` 는 **초대받은 본인만 +1**(초대가 `pending` 일 때 한 번), 방을 열려면 `approval` 과 `accepted === invites` 가 모두 필요합니다. 메시지는 `active` 방의 참여자만, `now` 로 **채팅 가능 시간·방 타임아웃**을 확인해 거부하며, UID 이용 제한도 규칙에서 막습니다. 학생은 자기가 속한(또는 초대받은) 방과 그 메시지만 읽고, `/ontalk/restrictions` 목록은 관리자만 읽습니다(본인 제한 1건은 본인이 읽음).
 
-> 규칙은 식 평가기로 **531개 시나리오**(읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인 + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 역할 경계 232개)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 255건 재생**을 확인했고,
+> 규칙은 식 평가기로 **582개 검사**(정적 검사 14 + 읽기/쓰기/역할/차단/학번/쪽지/관리자 기록 보호 + 회원가입 승인 + 대기 전원 승인 multi-path + 자동 승인 + 필드 화이트리스트·타입·불변 + ON톡 방·초대·상태 전이·메시지·시간/타임아웃·이용 제한 + 하드 삭제 금지·시각 위조 금지·차단/시간제한 + 신원·역할 위장 차단 + 역할 경계)와, jsdom 하네스가 기록한 **실제 클라이언트 쓰기 255건 재생**을 확인했고,
 > 화면은 jsdom 하네스로 **264개** 동작을 확인했습니다.
 > 다만 이 저장소의 `database.rules.json`은 **변경할 때마다 Firebase Console에 다시 게시해야** 합니다.
 > 콘솔 → Realtime Database → 규칙에 붙여넣고 **게시**해야 가입 승인·쓰기 제한이 실제로 동작합니다.
 > 게시 후 콘솔의 **규칙 시뮬레이터**로 한 번 더 확인하는 것을 권장합니다.
 >
 > 규칙 파일을 다시 만들 때는 **`build_rules.py` → `ontalk_rules.py` → `harden_rules.py`** 순서로 실행합니다
-> (모두 `scratch/soptest/`). 마지막 `harden_rules.py` 가 하드 삭제 금지·시각 창을 다시 입힙니다.
+> (모두 `scratch/soptest/`). 마지막 `harden_rules.py` 가 하드 삭제 금지·시각 창·신원/역할 고정을 다시 입힙니다.
+> 게시 전에는 **`python3 scratch/soptest/rules_test.py`** (안에서 `rules_lint.py` 정적 검사까지 실행) 와
+> **`node scratch/soptest/run.js`** (화면 264개 + 클라이언트 쓰기 기록) 를 통과하는지 확인합니다.
+> `rules_lint.py` 는 `node` 없이도 `python3 scratch/soptest/rules_lint.py` 로 단독 실행됩니다.
 
 ---
 

@@ -1353,13 +1353,23 @@
     }
   }
 
+
+  /* 삭제된 메시지 안내 — 학생이 직접 지운 것과 운영진이 지운 것을 구분한다 (2026-12-12). */
+  function deletedMsgText(m) {
+    const role = String(m.deletedByRole || '');
+    if (role === 'admin' || role === 'subadmin' || role === 'studentcouncil') return '관리자가 삭제한 메시지입니다.';
+    if (role === 'user') return '삭제된 메시지입니다.';
+    if (m.deletedBy) return m.deletedBy === m.uid ? '삭제된 메시지입니다.' : '관리자가 삭제한 메시지입니다.';
+    return '관리자가 삭제한 메시지입니다.';
+  }
+
   function chatMessageHtml(m) {
     const mine = m.uid === S().user.uid;
     const canDel = C.canModeratePath('/chat', m.role || 'user', m.uid);
     const canTimeout = C.capOn('access_timeout') && C.canActOn(m.role || 'user', 'timeout') && m.uid !== S().user.uid;
     const canBan = C.capOn('access_ban') && C.canActOn(m.role || 'user', 'ban') && m.uid !== S().user.uid;
     if (m.deleted) {
-      return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">관리자에 의해 삭제된 메시지입니다</div><div class="time">${U.esc(U.fmtTime(m.createdAt))}</div></div></div>`;
+      return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">${U.esc(deletedMsgText(m))}</div><div class="time">${U.esc(U.fmtTime(m.createdAt))}</div></div></div>`;
     }
     return `<div class="msg ${mine ? 'mine' : ''}" data-msg="${U.esc(m.key)}">
       ${mine ? '' : C.avatarHtml(m.name, m.role)}
@@ -1847,9 +1857,14 @@
           const nameEl = row.querySelector('[data-ot-name]');
           const lookup = async () => {
             const sid = input.value.trim();
+            /* 2026-12-12 — '개설 신청' 을 누르면 학번 칸이 blur 되며 이 함수가 다시 돌아
+               방금 확인한 상태를 지워, 첫 클릭이 늘 '학번 … 을(를) 확인해 주세요' 로 실패했다.
+               같은 학번이 이미 확인된 상태면 다시 조회하지 않고 그대로 쓴다. */
+            if (sid && sid === row.dataset.otLastSid && row.dataset.otState === 'ok' && row.dataset.otUid) return;
             row.dataset.otState = '';
             row.dataset.otUid = '';
             row.dataset.otNameValue = '';
+            row.dataset.otLastSid = '';
             if (!sid) { nameEl.textContent = '학번을 입력하세요'; nameEl.style.color = 'var(--muted)'; return; }
             if (!U.parseStudentId(sid)) { row.dataset.otState = 'bad'; nameEl.textContent = '5자리 학번이 아닙니다'; nameEl.style.color = 'var(--danger)'; return; }
             const me = C.myStudentInfo();
@@ -1861,6 +1876,7 @@
               const other = Array.from(rows.querySelectorAll('[data-ot-row]')).filter((r) => r !== row && r.dataset.otUid === found.uid);
               if (other.length) { row.dataset.otState = 'bad'; nameEl.textContent = '이미 추가한 학번입니다'; nameEl.style.color = 'var(--danger)'; return; }
               row.dataset.otState = 'ok';
+              row.dataset.otLastSid = sid;
               row.dataset.otUid = found.uid;
               row.dataset.otNameValue = (found.profile && found.profile.name) || '';
               nameEl.textContent = `✓ ${(found.profile && found.profile.name) || '학생'}`;
@@ -2089,7 +2105,7 @@
       const mine = m.uid === me;
       const who = (otv.room && otv.room.names && otv.room.names[m.uid]) || m.name || '학생';
       if (m.deleted) {
-        return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">관리자에 의해 삭제된 메시지입니다</div></div></div>`;
+        return `<div class="msg ${mine ? 'mine' : ''} is-deleted"><div class="bubble-wrap"><div class="bubble">${U.esc(deletedMsgText(m))}</div></div></div>`;
       }
       return `<div class="msg ${mine ? 'mine' : ''}">
         ${mine ? '' : C.avatarHtml(who, m.role)}

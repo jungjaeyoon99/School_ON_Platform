@@ -1270,6 +1270,24 @@
       return this.openIfReady(roomId);
     },
 
+    /* 관리자 전용 강제 개설 (2026-12-12) — 초대받은 사람이 모두 수락하지 않았어도 지금 연다.
+       자동 승인(autoApprove)은 그대로 '모두 수락' 을 기다린다. */
+    async forceOpenRoom(roomId) {
+      if (state.role !== 'admin') throw new Error('강제 개설은 관리자만 할 수 있습니다.');
+      const room = await state.store.db.get('/ontalk/rooms/' + roomId);
+      if (!room) throw new Error('채팅방을 찾을 수 없습니다.');
+      if (!room.approval) {
+        await state.store.db.set('/ontalk/rooms/' + roomId + '/approval',
+          { at: Date.now(), by: state.user.uid, byRole: 'admin' });
+      }
+      const now = Date.now();
+      await state.store.db.set('/ontalk/rooms/' + roomId + '/state', {
+        status: 'active', reason: '관리자 강제 개설', at: now, by: state.user.uid, byRole: state.role,
+      });
+      await ontalkAudit('ontalkRoomForceOpen', 'ontalk/rooms/' + roomId, {});
+      return true;
+    },
+
     async rejectRoom(roomId, reason) {
       if (!canApproveRooms()) throw new Error('채팅방 개설을 거절할 권한이 없습니다.');
       const why = String(reason || '').trim().slice(0, 160) || '사유 없음';

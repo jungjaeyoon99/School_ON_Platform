@@ -1438,6 +1438,10 @@
 
   /* ══ access ═════════════════════════════════════════════════════════ */
   async function renderAccess(host) {
+    /* 이용 시간 제한 목록은 /users(관리자 전용)에서 만든다 — 첫 진입에도 비지 않도록 채운다. */
+    if (C.isAdmin() && !Object.keys(allUsers).length) {
+      try { await refreshUsers(); } catch (e) { /* 목록 없이 진행 */ }
+    }
     const [accessRaw, bansRaw, restrictionsRaw] = await Promise.all([
       C.isAdmin() ? store.db.get('/access').catch(() => ({})) : Promise.resolve(null),
       // 차단 목록은 관리자만 조회할 수 있다(관리자의 차단 기록 보호) — 규칙도 같다.
@@ -1452,8 +1456,9 @@
     let html = panelHead('접근 관리', 'UID·IP 조회와 차단, 학급·학년 제한을 관리합니다.');
 
     html += `<div class="admin-card">
-      <h3>학번으로 UID 조회</h3>
-      <div class="sid-lookup"><input class="input" id="acLookup" maxlength="5" placeholder="10224" /><button class="btn btn-primary" type="button" id="acLookupBtn">조회</button></div>
+      <h3>학번 · UID 조회</h3>
+      <div class="sid-lookup"><input class="input" id="acLookup" maxlength="64" placeholder="10224 또는 UID" /><button class="btn btn-primary" type="button" id="acLookupBtn">조회</button></div>
+      <p class="hint" style="margin-top:8px">학번 5자리 또는 Firebase UID 를 넣으면 그 계정의 이용 시간 제한·차단 상태를 바로 확인합니다.</p>
       <div id="acLookupResult" style="margin-top:12px"></div>
     </div>`;
 
@@ -1489,6 +1494,24 @@
     if (!C.isAdmin()) {
       html += `<div class="admin-card"><p class="hint">차단 목록과 IP 기록은 관리자만 볼 수 있습니다. 부관리자는 차단 해제만 할 수 있습니다.</p></div>`;
     }
+    // 이용 시간 제한 중인 계정 — /users 는 관리자 전용이라 관리자에게만 전체 목록을 보여 준다.
+    if (C.isAdmin()) {
+      const activeTimeouts = Object.keys(allUsers).map((uid) => ({ uid, ...(allUsers[uid] || {}) }))
+        .filter((u) => Number(u.timeoutUntil || 0) > Date.now())
+        .sort((a, b) => Number(a.timeoutUntil || 0) - Number(b.timeoutUntil || 0));
+      html += `<div class="admin-card">
+        <h3>이용 시간 제한 중인 계정 <span class="badge">${activeTimeouts.length}명</span></h3>
+        ${activeTimeouts.length ? `<div class="list" style="gap:8px">
+          ${activeTimeouts.map((u) => `<div class="row-item">
+            <div class="grow"><div style="font-weight:700;font-size:13px">👤 ${U.esc(userLabel(u.uid))}</div>
+              <div class="sub">~ ${U.esc(U.fmtDateTime(Number(u.timeoutUntil)))} · ${U.esc(u.timeoutReason || '사유 없음')}</div></div>
+            <button class="btn btn-sm btn-ghost" type="button" data-clear-timeout="${U.escAttr(u.uid)}">해제</button>
+          </div>`).join('')}
+        </div>` : '<p class="hint">지금 이용 시간이 제한된 계정이 없습니다.</p>'}
+        <p class="hint" style="margin-top:8px">불러온 계정 목록 기준입니다. 목록에 없더라도 위 <strong>학번 · UID 조회</strong>에 학번을 넣으면 바로 확인할 수 있습니다.</p>
+      </div>`;
+    }
+
     // bans — 목록은 관리자만 조회할 수 있습니다 (관리자의 차단 기록 보호).
     const uidBanEntries = Object.keys(bans.uid || {}).map((uid) => ({ uid, ...bans.uid[uid] }));
     const ipBanEntries = Object.keys(bans.ip || {}).map((k) => ({ key: k, ...bans.ip[k] }));
@@ -1529,17 +1552,32 @@
 
     host.innerHTML = html;
 
-    // lookup
+    // lookup — 학번(5자리) 또는 Firebase UID 로 조회한다.
     async function lookup() {
-      const sid = $('#acLookup').value.trim();
+      const raw = $('#acLookup').value.trim();
       const box = $('#acLookupResult');
-      if (!/^\d{5}$/.test(sid)) { box.innerHTML = '<p class="form-error">5자리 학번을 입력해 주세요.</p>'; return; }
-      const uid = await store.db.get('/studentIds/' + sid);
+      const isSid = /^\d{5}$/.test(raw);
+      if (!isSid && !/^[A-Za-z0-9_\-]{6,128}$/.test(raw)) {
+        box.innerHTML = '<p class="form-error">5자리 학번 또는 Firebase UID를 입력해 주세요.</p>'; return;
+      }
+      let uid = isSid ? await store.db.get('/studentIds/' + raw) : raw;
       if (!uid) { box.innerHTML = '<p class="hint">등록된 계정이 없습니다.</p>'; return; }
-      let profile = allUsers[uid];
+      let profile = isSid ? allUsers[uid] : null;
       if (!profile) {
         try { profile = await store.db.get('/users/' + uid); }
         catch (e) { box.innerHTML = '<p class="hint">이 계정은 조회 권한이 없습니다. (관리자 계정은 관리자만 조회할 수 있습니다.)</p>'; return; }
+      }
+      if (!profile && !isSid) {
+        /* 프로필이 없어도 차단 기록은 보여 준다 — UID 단위 차단을 확인할 수 있어야 한다. */
+        const onlyBan = await store.db.get('/bans/uid/' + uid).catch(() => null);
+        box.innerHTML = `<div class="user-card"><div class="grow"><strong>UID ${U.esc(uid)}</strong>
+          <div class="sub">프로필(/users)이 없는 계정입니다. 학번을 등록하지 않았거나 탈퇴한 계정입니다.</div></div></div>` +
+          (onlyBan ? `<div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap"><span class="badge badge-danger">차단됨</span>
+            <span class="sub">${U.esc(onlyBan.until ? U.fmtDateTime(onlyBan.until) + '까지' : '영구')} · ${U.esc(onlyBan.reason || '사유 없음')}</span>
+            ${canUnban(onlyBan) ? `<button class="btn btn-sm btn-ghost" type="button" id="acUnban">차단 해제</button>` : ''}</div>` : '');
+        const ub = $('#acUnban');
+        if (ub) ub.onclick = async () => { try { await C.mod.unbanUid(uid, onlyBan); U.toast('차단을 해제했습니다.', 'ok'); lookup(); } catch (e) { U.toast(SOP.friendlyError(e)); } };
+        return;
       }
       const role = roleOf(uid);
       if (role === 'admin' && !C.isAdmin()) {
@@ -1603,6 +1641,12 @@
       };
     });
 
+    $$('[data-clear-timeout]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        try { await C.mod.clearTimeout(btn.dataset.clearTimeout); U.toast('시간 제한을 해제했습니다.', 'ok'); renderAccess(host); }
+        catch (e) { U.toast(SOP.friendlyError(e)); }
+      };
+    });
     $$('[data-unban-uid]', host).forEach((btn) => {
       btn.onclick = async () => {
         const uid = btn.dataset.unbanUid;
@@ -2143,13 +2187,14 @@
               <div class="row" style="gap:6px">
                 ${otCanTouch(r)
                   ? `<button class="btn btn-sm btn-primary" type="button" data-ot-approve="${U.escAttr(r.id)}">승인</button>
+                     ${isAdmin ? `<button class="btn btn-sm btn-ghost" type="button" data-ot-force="${U.escAttr(r.id)}" title="아직 수락하지 않은 사람이 있어도 지금 엽니다. (관리자 전용)">⚡ 수락 전 개설</button>` : ''}
                      <button class="btn btn-sm btn-ghost" type="button" data-ot-reject="${U.escAttr(r.id)}">거절</button>`
                   : '<span class="badge badge-lav">🔒 관리자 개설 — 관리자만 처리</span>'}
               </div>
             </div>`;
           }).join('')}
         </div>
-        <p class="hint" style="margin-top:10px">학생이 모두 초대를 수락하고 관리자가 승인하면 채팅방이 열립니다. (초대가 남아 있으면 승인만 기록되고, 마지막 수락자가 방을 엽니다)</p>
+        <p class="hint" style="margin-top:10px">학생이 모두 초대를 수락하고 관리자가 승인하면 채팅방이 열립니다. (초대가 남아 있으면 승인만 기록되고, 마지막 수락자가 방을 엽니다)${isAdmin ? ' · <strong>⚡ 수락 전 개설</strong>은 아직 수락하지 않은 사람이 있어도 관리자만 지금 바로 엽니다.' : ''}</p>
       </div>`;
     }
 
@@ -2346,6 +2391,30 @@
         try {
           await C.ontalk.approveRoom(id);
           U.toast('개설을 허가했습니다.', 'ok');
+          goTo('ontalk');
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    /* ── 강제 개설 (관리자 전용 · 별도 버튼) ── */
+    $$('[data-ot-force]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.otForce;
+        if (!C.isAdmin()) { U.toast('강제 개설은 관리자만 할 수 있습니다.'); return; }
+        const room = rooms.find((r) => r.id === id) || {};
+        const invites = room.invites || {};
+        const waiting = Object.keys(invites).filter((u) => invites[u].status === 'pending').length;
+        const ok = await U.confirmDialog({
+          title: '아직 수락하지 않은 사람이 있어도 열까요? (관리자)',
+          message: `<strong>${U.esc(room.name || '채팅방')}</strong><br/>` +
+            (waiting ? `아직 수락하지 않은 사람 <strong>${waiting}명</strong>이 있습니다. ` : '') +
+            '강제 개설하면 지금 바로 대화할 수 있고, 남은 초대는 나중에 수락해도 방에 들어옵니다.',
+          confirmText: '강제 개설', danger: true,
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+          await C.ontalk.forceOpenRoom(id);
+          U.toast('채팅방을 강제 개설했습니다.', 'ok');
           goTo('ontalk');
         } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
       };

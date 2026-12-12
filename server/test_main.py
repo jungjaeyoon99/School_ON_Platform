@@ -149,8 +149,8 @@ def test_registered_school_timetable_ok(client):
     data = res.json()
     assert data["school_name"] == REGISTERED
     assert data["schedule"][0]["day"] == "월요일"
-    assert data["schedule"][0]["periods"][0] == {"period": 1, "lesson": "국어"}
-    assert data["schedule"][0]["periods"][1] == {"period": 2, "lesson": "수학"}
+    assert data["schedule"][0]["periods"][0] == {"period": 1, "lesson": "국어", "teacher": None}
+    assert data["schedule"][0]["periods"][1] == {"period": 2, "lesson": "수학", "teacher": None}
 
 
 def test_school_name_omitted_defaults_to_registered(client):
@@ -608,6 +608,86 @@ def test_build_week_skips_empty_classes():
         timetable = {1: {2: [[], [], [], [], []]}}
 
     assert timetable_sync.build_week(TT()) == {}
+
+
+# ── 진짜 pycomcigan(1.5) 응답 모양 ───────────────────────────────────────────
+
+class _Lecture:
+    """pycomcigan 의 Lecture/TimeTableData 와 같은 모양(과목·선생님 속성)과 __str__."""
+
+    def __init__(self, period, subject, teacher):
+        self.period = period
+        self.subject = subject
+        self.teacher = teacher
+
+    def __str__(self):
+        return f"{self.period}교시: {self.subject}({self.teacher})"
+
+
+class _RealShapeTT:
+    """pycomcigan 1.5: 학년 0 · 반 0 · 요일 0 을 비우고, 요일은 8교시까지 채워서 준다."""
+
+    def __init__(self, empty_fill=True):
+        blank = [_Lecture(p, "", "") for p in range(1, 9)] if empty_fill else []
+        self.timetable = [
+            [],                                                       # 학년 0
+            [
+                [],                                                   # 반 0
+                [                                                     # 1학년 1반
+                    [],                                               # 요일 0
+                    [_Lecture(1, "국어", "김선생"), _Lecture(2, "수학", "이선생")],
+                    [_Lecture(1, "영어", "박선생")] + blank[:7],
+                    blank, blank, blank,
+                ],
+            ],
+        ]
+
+    def homeroom(self, grade, klass):
+        return "김담임"
+
+
+def test_build_week_real_pycomcigan_layout():
+    classes = timetable_sync.build_week(_RealShapeTT())
+    entry = classes["1-1"]
+    assert entry["periods"]["월"] == {
+        "1": {"lesson": "국어", "teacher": "김선생"},
+        "2": {"lesson": "수학", "teacher": "이선생"},
+    }
+    assert entry["periods"]["화"] == {"1": {"lesson": "영어", "teacher": "박선생"}}
+    assert "수" not in entry["periods"], "빈 교시는 저장하지 않는다"
+    assert "금" not in entry["periods"]
+    assert entry["homeroom"] == "김담임"
+
+
+def test_api_timetable_real_pycomcigan_layout(client, monkeypatch):
+    monkeypatch.setattr(main, "TimeTable", lambda name, week_num=0: _RealShapeTT())
+    main._cache.clear()
+    res = client.get("/api/timetable", params={"school_name": REGISTERED, "grade": 1, "class_num": 1})
+    assert res.status_code == 200
+    schedule = res.json()["schedule"]
+    assert schedule[0]["day"] == "월요일", "요일 0번(빈칸)을 월요일로 밀지 않는다"
+    assert schedule[0]["periods"][0] == {"period": 1, "lesson": "국어", "teacher": "김선생"}
+    assert schedule[1]["periods"][0] == {"period": 1, "lesson": "영어", "teacher": "박선생"}
+    assert all(p["lesson"] is None for p in schedule[4]["periods"]), "빈 교시는 lesson 없음"
+
+
+def test_homeroom_of_accepts_both_method_names():
+    class Old:
+        def get_homeroom(self, grade, klass):
+            return "옛담임"
+
+    class New:
+        def homeroom(self, grade, klass):
+            return "새담임"
+
+    class Blank:
+        def homeroom(self, grade, klass):
+            return ""
+
+    assert timetable_sync.homeroom_of(Old(), 1, 1) == "옛담임"
+    assert timetable_sync.homeroom_of(New(), 1, 1) == "새담임"
+    assert timetable_sync.homeroom_of(Blank(), 1, 1) is None
+    assert timetable_sync.homeroom_of(object(), 1, 1) is None
 
 
 def test_clamp_settings_bounds():

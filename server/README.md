@@ -19,6 +19,12 @@ pip install -r requirements.txt
 uvicorn main:app --reload --port 8000
 ```
 
+> **pycomcigan 버전**: `pycomcigan>=1.5,<2`. 2.x 는 아직 없습니다(최신 1.5.0).
+> 1.5 의 `TimeTable` 은 학년 0 · 반 0 · **요일 0** 을 비워 두고 1번부터 실제 값을 주며,
+> 교시 칸은 문자열이 아니라 `subject`/`teacher` 를 가진 객체입니다. `timetable_sync.split_days()`,
+> `timetable_sync.lesson_teacher()`, `timetable_sync.homeroom_of()` 가 두 모양을 모두 처리합니다.
+> 담임은 1.5 에서 `timetable.homeroom(grade, class)` 입니다(옛 `get_homeroom` 아님).
+
 - 상태 확인: <http://127.0.0.1:8000/api/health> · 잠금 상태까지: <http://127.0.0.1:8000/api/health?deep=true>
 - 시간표 예시: <http://127.0.0.1:8000/api/timetable?school_name=중계중학교&grade=1&class_num=2&week=0>
 - 동기화: `curl -X POST http://127.0.0.1:8000/api/timetable/sync`
@@ -37,6 +43,28 @@ uvicorn main:app --reload --port 8000
 
 배포 후 나온 주소(예: `https://junggye-timetable.onrender.com`)를
 `firebase-config.js`의 `SOP_ENDPOINTS.timetableApiUrl`에 넣습니다.
+
+## Cloudtype 배포 (한국 IP → 컴시간 차단 없음)
+
+Render 의 해외 IP 는 `comci.net` 이 막는 경우가 있어, 무료 프리티어가 있는 **Cloudtype** 을 씁니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 템플릿 | **FastAPI** (또는 Dockerfile) |
+| 저장소 / 브랜치 | `jungjaeyoon99/School_ON_Platform` · `main` |
+| Root Directory | `server` |
+| Python 버전 | 저장소 `requirements.txt` 가 요구하는 3.9+ (권장 3.12) |
+| Install Command | `pip install -r requirements.txt` |
+| Start Command | `uvicorn main:app --host=0.0.0.0 --port=8000` |
+| 포트 | `8000` |
+| Health Check | `/api/health` |
+| 리소스 | 프리티어(₩0, 카드 등록 필요) — 하루 1회 자동 중지 |
+
+- 환경변수는 위 Render 표와 **동일**하게 넣습니다(`FIREBASE_DB_URL`, `FIREBASE_SERVICE_ACCOUNT_JSON` 등).
+- Free Tier 는 하루 한 번 멈추지만, 시간표는 RTDB 스냅숏이라 학생 화면은 그대로 보입니다.
+  (24시간 무중단이 필요하면 Hobby ₩6,600/월 또는 Oracle Cloud Always Free.)
+- 배포 후 나온 주소(`https://port-0-...cloudtype.app`)를 `firebase-config.js`의
+  `SOP_ENDPOINTS.timetableApiUrl` 에 넣습니다.
 
 ### 환경변수 (Render → Environment)
 

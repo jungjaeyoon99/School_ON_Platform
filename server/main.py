@@ -393,14 +393,13 @@ async def get_timetable(
         raise HTTPException(status_code=404, detail="해당 학년 또는 반의 시간표를 찾을 수 없습니다.") from exc
 
     schedule = []
+    day_list = timetable_sync.split_days(class_timetable)
     for day_index, day_name in enumerate(WEEKDAYS):
         periods = []
-        day_schedule = class_timetable[day_index] if day_index < len(class_timetable) else []
+        day_schedule = day_list[day_index] if day_index < len(day_list) else []
         for period_index, period_data in enumerate(day_schedule):
-            lesson = str(period_data).strip()
-            if lesson in ("()", "", "None"):
-                lesson = None
-            periods.append({"period": period_index + 1, "lesson": lesson})
+            lesson, teacher = timetable_sync.lesson_teacher(period_data)
+            periods.append({"period": period_index + 1, "lesson": lesson, "teacher": teacher})
         schedule.append({"day": day_name, "periods": periods})
 
     payload = {
@@ -430,10 +429,7 @@ async def get_homeroom(
         return cached
 
     timetable = await run_in_threadpool(_build_timetable, school_name, 0)
-    try:
-        homeroom = timetable.get_homeroom(grade, class_num)  # type: ignore[attr-defined]
-    except Exception:  # noqa: BLE001
-        homeroom = None
+    homeroom = timetable_sync.homeroom_of(timetable, grade, class_num)
 
     payload = {
         "school_name": school_name,

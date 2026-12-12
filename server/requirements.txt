@@ -1,4 +1,4 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
-pycomcigan>=2.0
+pycomcigan>=1.5,<2
 firebase-admin>=6.5

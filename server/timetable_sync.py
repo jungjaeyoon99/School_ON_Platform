@@ -119,6 +119,55 @@ def _clean_lesson(raw):
     return text[:MAX_LESSON_LEN]
 
 
+def _clean_teacher(raw):
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if text in ('', '()', 'None', 'null'):
+        return None
+    return text[:MAX_TEACHER_LEN]
+
+
+def lesson_teacher(cell):
+    """pycomcigan 한 칸 → (과목, 선생님).
+
+    pycomcigan 은 칸을 `Lecture`/`TimeTableData` 객체로 준다(`.subject`, `.teacher`).
+    `str(cell)` 은 '1교시: 국어(김선생)' 처럼 꾸며진 문자열이라 과목으로 쓸 수 없으므로
+    객체의 속성을 먼저 읽고, 문자열만 오는 옛 형식/테스트는 그대로 쓴다.
+    """
+    if cell is None:
+        return None, None
+    subject = getattr(cell, 'subject', None)
+    if subject is not None:
+        return _clean_lesson(subject), _clean_teacher(getattr(cell, 'teacher', None))
+    return _clean_lesson(cell), None
+
+
+def _has_lessons(day):
+    if not day:
+        return False
+    for cell in day:
+        if lesson_teacher(cell)[0]:
+            return True
+    return False
+
+
+def split_days(days):
+    """반 하나의 요일 목록 → 월~금 5칸.
+
+    pycomcigan 은 요일 0번을 비워 두고 1~5번이 월~금이다(`class_timetable = [[]]`).
+    반면 옛 형식·테스트 자료는 0번부터 월요일일 수 있어, 앞이 비어 있으면 한 칸 민다.
+    """
+    if isinstance(days, dict):  # 방어: {0: [...], 1: [...]} 형태로 오는 경우
+        days = [days.get(i) for i in range(len(days))]
+    days = list(days or [])
+    if len(days) > 5 and not _has_lessons(days[0]):
+        days = days[1:]
+    elif days and not _has_lessons(days[0]) and any(_has_lessons(day) for day in days[1:]):
+        days = days[1:]
+    return days[:5]
+
+
 def build_week(timetable):
     """pycomcigan TimeTable → { '1-2': {'periods': {...}, 'homeroom': ...}, ... }"""
     raw = getattr(timetable, 'timetable', None)
@@ -144,17 +193,19 @@ def build_week(timetable):
                 continue
 
             periods = {}
-            if isinstance(days, dict):  # 방어: {0: [...], 1: [...]} 형태로 오는 경우
-                days = [days.get(i) for i in range(len(days))]
+            day_list = split_days(days)
             for day_index, day_key in enumerate(DAY_KEYS):
-                if day_index >= len(days):
+                if day_index >= len(day_list):
                     break
-                day_schedule = days[day_index] or []
+                day_schedule = day_list[day_index] or []
                 for period_index, cell in enumerate(day_schedule):
-                    lesson = _clean_lesson(cell)
+                    lesson, teacher = lesson_teacher(cell)
                     if not lesson:
                         continue
-                    periods.setdefault(day_key, {})[str(period_index + 1)] = {'lesson': lesson}
+                    slot = {'lesson': lesson}
+                    if teacher:
+                        slot['teacher'] = teacher
+                    periods.setdefault(day_key, {})[str(period_index + 1)] = slot
 
             if not periods:
                 continue
@@ -166,17 +217,24 @@ def build_week(timetable):
     return classes
 
 
-def _safe_homeroom(timetable, grade, klass):
-    getter = getattr(timetable, 'get_homeroom', None)
-    if not callable(getter):
+def homeroom_of(timetable, grade, klass):
+    """담임 선생님. pycomcigan 1.5 는 `homeroom(grade, cls)`, 옛 형식은 `get_homeroom`."""
+    for name in ('homeroom', 'get_homeroom'):
+        getter = getattr(timetable, name, None)
+        if not callable(getter):
+            continue
+        try:
+            value = getter(grade, klass)
+        except Exception:  # noqa: BLE001 - 담임 정보는 없을 수 있다
+            continue
+        if isinstance(value, str) and value.strip() and value.strip() != '()':
+            return value.strip()[:MAX_LESSON_LEN]
         return None
-    try:
-        value = getter(grade, klass)
-    except Exception:  # noqa: BLE001 - 담임 정보는 없을 수 있다
-        return None
-    if isinstance(value, str) and value.strip() and value.strip() != '()':
-        return value.strip()[:MAX_LESSON_LEN]
     return None
+
+
+def _safe_homeroom(timetable, grade, klass):
+    return homeroom_of(timetable, grade, klass)
 
 
 def build_snapshot(school_name, weeks_classes, *, at=None, updated_by='render-sync', role='render', manual=False):

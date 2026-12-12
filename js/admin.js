@@ -767,8 +767,7 @@
 
   function viewCaps() {
     return SECTIONS.filter((sec) => !sec.locked && sec.key !== 'audit').map((sec) => {
-      const roles = sec.key === 'audit' ? [] :
-        (VIEW_CAP_SUBADMIN_ONLY.indexOf(sec.key) >= 0 ? ['subadmin'] : ['subadmin', 'studentcouncil']);
+      const roles = VIEW_CAP_SUBADMIN_ONLY.indexOf(sec.key) >= 0 ? ['subadmin'] : ['subadmin', 'studentcouncil'];
       return {
         key: sec.key, group: 'view', label: sec.label, desc: sec.desc, icon: sec.icon,
         view: sec, roles, risk: VIEW_CAP_RISK[sec.key] || '',
@@ -839,7 +838,7 @@
   function capGroupCard(groupKey) {
     const g = CAP_GROUPS.find((x) => x.key === groupKey);
     const rows = capList().filter((c) => c.group === groupKey);
-    const headers = groupKey === 'fixed' ? ['권한', '관리자', '부관리자', '학생회'] : ['권한', '관리자', '부관리자', '학생회'];
+    const headers = ['권한', '관리자', '부관리자', '학생회'];
     return `<div class="admin-card">
       <h3>${U.esc(g.label)} <span class="badge">${rows.length}</span></h3>
       <p class="hint" style="margin-bottom:10px">${U.esc(g.hint)}</p>

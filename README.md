@@ -33,7 +33,7 @@
 | 2026-12-11 23:35 · 규칙(validate) 강화 전 (`2b16c04`) | `backups/20261211-2335-pre-rules-hardening/` (작업 사본, 저장소에는 올리지 않음 · `.gitignore`) + git 태그 **`pre-rules-hardening-20261211`** (GitHub에 푸시됨) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-11 23:09 · ON톡 탭 추가 전 (`5d6dc7f`) | `backups/20261211-2309-pre-ontalk/` (작업 사본 · `.gitignore`) + git 태그 **`pre-ontalk-20261211`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261211-2309-pre-ontalk/` (비공개, 커밋 `4a94f09`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 | 2026-12-12 10:10 · 규칙 게시 오류(와일드카드 중복) 수정·강화 전 (`4572feb`) | `backups/20261212-1010-pre-rules-wildcard-fix/` (작업 사본 · `.gitignore`) + git 태그 **`pre-rules-wildcard-fix-20261212`** | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
-| 2026-12-12 11:05 · 건의함 답변·ON톡 열람·운영 기록 추가 전 (`74e1f2c`) | `backups/20261212-1105-pre-suggestions-ontalk-view/` (작업 사본 · `.gitignore`) + git 태그 **`pre-suggestions-ontalk-view-20261212`** | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
+| 2026-12-12 11:05 · 건의함 답변·ON톡 열람·운영 기록 추가 전 (`74e1f2c`) | `backups/20261212-1105-pre-suggestions-ontalk-view/` (작업 사본 · `.gitignore`) + git 태그 **`pre-suggestions-ontalk-view-20261212`** + 백업 저장소 **`jungjaeyoon99/School_ON_Platform_BU`** 의 `20261212-1105-pre-suggestions-ontalk-view/` (비공개, 커밋 `2a1a77d`) | `index.html`, `js/`, `admin/`, `css/`, `database.rules.json` |
 
 **원격 백업 저장소**: `https://github.com/jungjaeyoon99/School_ON_Platform_BU` (비공개).
 변경 전 스냅숏을 `YYYYMMDD-HHMM-<변경이름>/` 폴더로 쌓습니다(같은 파일 + `MANIFEST.md`).

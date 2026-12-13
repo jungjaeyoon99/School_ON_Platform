@@ -860,18 +860,24 @@
     const info = C.myStudentInfo();
     if (!info) { host.innerHTML = emptyBox('📌', '학번을 등록하면 우리 반 일정이 보입니다.'); return; }
     try {
-      const all = (await store.db.get('/schedules/' + info.classKey)) || {};
+      /* 우리 반 + 전교(all) 일정 — 전교는 관리자 콘솔에서 학교 전체로 올린 일정이다. */
+      const [mine, school] = await Promise.all([
+        store.db.get('/schedules/' + info.classKey).catch(() => ({})),
+        store.db.get('/schedules/' + C.SCHEDULE_ALL_KEY).catch(() => ({})),
+      ]);
       const from = U.todayKey();
       const limit = new Date(); limit.setDate(limit.getDate() + 3);
       const limitKey = U.dateKey(limit);
-      const list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+      const flatten = (obj, classKey) => Object.keys(obj || {}).map((k) => ({ key: k, classKey, ...obj[k] }));
+      const list = flatten(mine, info.classKey).concat(flatten(school, C.SCHEDULE_ALL_KEY))
         .filter((s) => !s.deleted && s.date && s.date >= from && s.date <= limitKey)
         .sort((a, b) => String(a.date).localeCompare(String(b.date)));
-      if (!list.length) { host.innerHTML = emptyBox('📌', '3일 안에 예정된 학급 일정이 없습니다.'); return; }
+      if (!list.length) { host.innerHTML = emptyBox('📌', '3일 안에 예정된 학급·전교 일정이 없습니다.'); return; }
       host.innerHTML = list.slice(0, 5).map((s) => `
         <div class="list-item">
           <div class="sched-when"><div class="m">${U.esc(s.date.slice(5, 7))}월</div><div class="d">${U.esc(s.date.slice(8, 10))}</div></div>
-          <div class="grow"><div class="title">${U.esc(s.title)}</div>
+          <div class="grow"><div class="title">${U.esc(s.title)}
+            ${C.isSchoolWideKey(s.classKey) ? '<span class="badge badge-accent">전교</span>' : ''}</div>
             <div class="meta">${s.time ? `<span>🕒 ${U.esc(s.time)}</span>` : ''}${s.place ? `<span>📍 ${U.esc(s.place)}</span>` : ''}</div></div>
         </div>`).join('');
     } catch (e) {
@@ -1078,7 +1084,10 @@
     }
   }
 
-  /* ══ schedule ════════════════════════════════════════════════════════ */
+  /* ══ schedule ════════════════════════════════════════════════════════
+     학생은 자기 반 일정(/schedules/{학년-반})과 전교 일정(/schedules/all)을 함께 본다.
+     전교 일정은 관리자 콘솔 「스케줄 관리」 에서 올린 학교 전체 일정이고, 학생은 고칠 수 없다.
+     (규칙: user 는 자기 반에만 쓰고, all 은 읽기만) */
   async function renderSchedule() {
     const host = $('#scheduleList');
     const info = C.myStudentInfo();
@@ -1090,8 +1099,14 @@
     if (!info) { host.innerHTML = emptyBox('🪪', '학번을 등록하면 우리 반 일정이 보입니다.'); return; }
     host.innerHTML = '<div class="skeleton"></div>';
     try {
-      const all = (await store.db.get('/schedules/' + info.classKey)) || {};
-      let list = Object.keys(all).map((k) => ({ key: k, ...all[k] }))
+      const ownKey = info.classKey;
+      const schoolKey = C.SCHEDULE_ALL_KEY;
+      const [mine, school] = await Promise.all([
+        store.db.get('/schedules/' + ownKey).catch(() => ({})),
+        store.db.get('/schedules/' + schoolKey).catch(() => ({})),
+      ]);
+      const flatten = (obj, classKey) => Object.keys(obj || {}).map((k) => ({ key: k, classKey, ...obj[k] }));
+      let list = flatten(mine, ownKey).concat(flatten(school, schoolKey))
         .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
       if (!C.isAdmin()) list = list.filter((s) => !s.deleted);
       if (!list.length) { host.innerHTML = emptyBox('📌', '아직 우리 반 일정이 없습니다. 첫 일정을 추가해 보세요!'); return; }
@@ -1110,12 +1125,12 @@
       bindModeration(host);
       $$('[data-sched-del]', host).forEach((btn) => {
         btn.addEventListener('click', async () => {
-          const s = list.find((x) => x.key === btn.dataset.schedDel);
+          const s = list.find((x) => x.key === btn.dataset.schedDel && x.classKey === (btn.dataset.schedClass || ownKey));
           if (!s) return;
           if (!(C.canModeratePath('/schedules', s.authorRole || 'user', s.authorUid))) { U.toast('삭제 권한이 없습니다.'); return; }
           const ok = await U.confirmDialog({ title: '일정을 삭제할까요?', message: s.title, confirmText: '삭제', danger: true });
           if (!ok) return;
-          try { await C.mod.softDelete('/schedules/' + info.classKey + '/' + s.key, s); U.toast('삭제했습니다.', 'ok'); renderSchedule(); }
+          try { await C.mod.softDelete('/schedules/' + s.classKey + '/' + s.key, s); U.toast('삭제했습니다.', 'ok'); renderSchedule(); }
           catch (err) { U.toast(SOP.friendlyError(err)); }
         });
       });
@@ -1125,8 +1140,10 @@
   }
 
   function scheduleItemHtml(s, info, isPast) {
-    records.set(`/schedules/${info.classKey}/${s.key}`, s);
-    const canDel = C.canModeratePath('/schedules', s.authorRole || 'user', s.authorUid);
+    const classKey = s.classKey || info.classKey;
+    const schoolWide = C.isSchoolWideKey(classKey);
+    records.set(`/schedules/${classKey}/${s.key}`, s);
+    const canDel = !schoolWide && C.canModeratePath('/schedules', s.authorRole || 'user', s.authorUid);
     return `<div class="sched-item ${isPast ? 'past' : ''} ${s.deleted ? 'is-deleted' : ''}">
       <div class="sched-when">
         <div class="m">${s.date ? U.esc(s.date.slice(5, 7)) + '월' : '—'}</div>
@@ -1135,6 +1152,7 @@
       <div class="grow">
         <div class="row" style="gap:7px;flex-wrap:wrap">
           <strong style="font-size:14.5px">${U.esc(s.title || '')}</strong>
+          ${schoolWide ? '<span class="badge badge-accent">전교</span>' : ''}
           ${s.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
           ${C.roleBadge(s.authorRole)}
         </div>
@@ -1144,7 +1162,7 @@
         </div>
         ${s.body ? `<div class="body" style="font-size:13.2px;margin-top:6px;white-space:pre-wrap">${U.esc(s.body)}</div>` : ''}
       </div>
-      ${canDel ? `<div class="item-actions"><button class="btn btn-sm btn-danger" type="button" data-sched-del="${U.esc(s.key)}">삭제</button></div>` : ''}
+      ${canDel ? `<div class="item-actions"><button class="btn btn-sm btn-danger" type="button" data-sched-del="${U.esc(s.key)}" data-sched-class="${U.esc(classKey)}">삭제</button></div>` : ''}
     </div>`;
   }
 

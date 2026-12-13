@@ -564,6 +564,29 @@
     if (!cap) return state.role === 'admin';
     return capOn(cap);
   }
+  /* ── 전교·전학년 스케줄 관리 (관리자 콘솔 「스케줄 관리」) ──────────────
+     admin 은 언제나, subadmin·studentcouncil 은 「권한 관리 → 스케줄 관리(schedules)」 를
+     켰을 때만 전 학급(1-1 … 3-12)과 전교(all) 일정을 읽고 쓴다. 기본은 꺼짐.
+     규칙(database.rules.json)의 /schedules 도 같은 키(schedules)를 본다. */
+  const SCHEDULE_ALL_KEY = 'all';
+  const SCHEDULE_GRADES = [1, 2, 3];
+  const SCHEDULE_CLASSES = Array.from({ length: 12 }, (_, i) => i + 1);
+  function canManageSchedules(roleArg) {
+    const role = roleArg || state.role;
+    if (role === 'admin') return true;
+    return capOn('schedules', role) === true;
+  }
+  function isSchoolWideKey(classKey) { return String(classKey || '') === SCHEDULE_ALL_KEY; }
+  function scheduleClassKeys() {
+    const out = [SCHEDULE_ALL_KEY];
+    SCHEDULE_GRADES.forEach((g) => SCHEDULE_CLASSES.forEach((c) => out.push(g + '-' + c)));
+    return out;
+  }
+  function scheduleScopeLabel(classKey) {
+    if (isSchoolWideKey(classKey)) return '전교';
+    const m = /^(\d)-([0-9]{1,2})$/.exec(String(classKey || ''));
+    return m ? `${m[1]}학년 ${m[2]}반` : String(classKey || '');
+  }
   function canActOn(targetRole, action) {
     if (!isStaff()) return false;
     if ((targetRole || 'user') === 'admin') return false;   // admin 계정에는 어떤 제한도 걸 수 없다
@@ -882,6 +905,33 @@
 
   /* ── moderation ──────────────────────────────────────────────────────── */
   const mod = {
+    /* 관리자 콘솔 「스케줄 관리」 전용 — 전 학급·전교 일정 소프트 삭제/복구.
+       학생 포털의 mod.softDelete(자기 글·자기 반 운영)와 달리, 권한 관리에서 켜진
+       스케줄 관리자(canManageSchedules)는 다른 반·다른 사람 글도 내리고 되살린다. */
+    async softDeleteSchedule(path, record) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      if (!canManageSchedules()) throw new Error('스케줄 관리 권한이 없습니다.');
+      if (!new RegExp('^/schedules/[^/]+/[^/]+$').test(String(path || ''))) throw new Error('잘못된 경로입니다.');
+      await state.store.db.update(path, {
+        deleted: true,
+        deletedBy: state.user.uid,
+        deletedByRole: state.role,
+        deletedAt: Date.now(),
+      });
+      await this.audit('softDelete', path, record);
+    },
+    async restoreSchedule(path, record) {
+      if (!state.user) throw new Error('로그인이 필요합니다.');
+      if (!canManageSchedules()) throw new Error('스케줄 관리 권한이 없습니다.');
+      if (!new RegExp('^/schedules/[^/]+/[^/]+$').test(String(path || ''))) throw new Error('잘못된 경로입니다.');
+      await state.store.db.update(path, {
+        deleted: false,
+        restoredBy: state.user.uid,
+        restoredByRole: state.role,
+        restoredAt: Date.now(),
+      });
+      await this.audit('restore', path, record);
+    },
     async softDelete(path, record) {
       if (!state.user) throw new Error('로그인이 필요합니다.');
       const authorRole = (record && record.authorRole) || (record && record.role) || 'user';
@@ -1487,6 +1537,8 @@
     messageTargetsMe, myMessages, markMessageRead,
     profileStatus, myStatus, isActiveAccount, approvalToggles, canApproveSignups, pendingUsers, loadSignupQueue, setSignupStatus,
     capOn, capRoleAllowed, CAP_SUBADMIN_ONLY,
+    canManageSchedules, isSchoolWideKey, scheduleClassKeys, scheduleScopeLabel,
+    SCHEDULE_ALL_KEY, SCHEDULE_GRADES, SCHEDULE_CLASSES,
     autoApproveOn, readAutoApproveFlag, setAutoApprove, approveAllPendingUsers, ensureAdminApproval, adminSelfApprovalPatch, ensureAutoApproval,
     adminTabAccessMap, adminTabAccessValue, watchAdminTabAccess, setAdminTabAccess, clearAdminTabAccess, ADMIN_TAB_ROLES,
     suggestionReplyToggles, canReplySuggestions, moderationViewOn, canViewModeration, pushAudit, suggest,

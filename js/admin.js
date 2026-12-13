@@ -27,6 +27,7 @@
     { key: 'suggestions', label: '건의함', icon: '📮', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '건의 확인·답변', render: renderSuggestions, gate: (role) => C.canReplySuggestions(role) },
     { key: 'ontalk', label: 'ON톡', icon: '🗨️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '채팅방 승인·중지·삭제', render: renderOntalk, gate: (role) => C.ontalk.canApprove(role) },
     { key: 'notices', label: '공지사항', icon: '📢', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '공지 전송·관리', render: renderNotices },
+    { key: 'schedules', label: '스케줄 관리', icon: '📅', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '전교·전학년·전반 일정', render: renderSchedules },
     { key: 'tabs', label: '탭 관리', icon: '🧭', roles: ['admin', 'subadmin'], desc: '탭·기능 켜고 끄기', render: renderTabs },
     { key: 'studentids', label: '학번 관리', icon: '🪪', roles: ['admin', 'subadmin', 'studentcouncil'], desc: '학번 수정·승인', render: renderStudentIds },
     { key: 'access', label: '접근 관리', icon: '🛡️', roles: ['admin', 'subadmin', 'studentcouncil'], desc: 'IP·차단·제한', render: renderAccess },
@@ -38,9 +39,12 @@
     { key: 'reels', label: '릴스 도메인', icon: '🎬', roles: ['admin'], desc: '허용 도메인 관리', render: renderReels },
     { key: 'screentime', label: '스크린타임', icon: '⏱️', roles: ['admin'], desc: '이용 한도·기간 제한', render: renderScreenTime },
     { key: 'settings', label: '설정', icon: '⚙️', roles: ['admin'], desc: '학교·링크 설정', render: renderSettings },
-    { key: 'approvalSettings', label: '승인 권한 관리', icon: '🔐', roles: ['admin'], locked: true, desc: '역할별 승인 권한 토글', render: renderApprovalSettings },
-    { key: 'tabAccess', label: '권한 관리', icon: '🔑', roles: ['admin'], locked: true, desc: '역할별 탭 접근·동작 권한', render: renderTabAccess },
+    { key: 'tabAccess', label: '권한 관리', icon: '🔑', roles: ['admin'], locked: true, desc: '역할별 탭 접근·동작 권한 · 가입 승인 권한', render: renderTabAccess },
   ];
+
+  /* 2026-12-14 — 「승인 권한 관리」 탭을 「권한 관리」 안으로 합쳤다.
+     예전 북마크(#approvalSettings)로 들어와도 같은 화면으로 보낸다. */
+  const HASH_ALIAS = { approvalSettings: 'tabAccess' };
 
   /* admin 콘솔 탭 접근 규칙
      - admin 은 항상 접근할 수 있고, 끌 수도 없다.
@@ -90,7 +94,8 @@
     $('#signOutBtn').onclick = () => store && store.auth.signOut();
     window.addEventListener('hashchange', () => {
       if (!S().user || !C.isStaff() || $('#shell').hidden) return;
-      const key = location.hash.replace('#', '');
+      const raw = location.hash.replace('#', '');
+      const key = HASH_ALIAS[raw] || raw;
       const sec = SECTIONS.find((s) => s.key === key);
       if (sec && sectionAllowed(sec) && sec.key !== current) goTo(sec.key);
     });
@@ -118,7 +123,8 @@
       buildNav();
       startTabAccessWatch();
       startPermissionWatch();
-      const key = location.hash.replace('#', '');
+      const rawKey = location.hash.replace('#', '');
+      const key = HASH_ALIAS[rawKey] || rawKey;
       goTo(SECTIONS.some((s) => s.key === key) ? key : firstAllowedKey());
     });
   }
@@ -485,6 +491,265 @@
               await store.db.update('/notices/' + n.key, { title, body, pinned: box.querySelector('#edPinned').checked, editedAt: Date.now(), editedBy: S().user.uid });
               close(); U.toast('수정했습니다.', 'ok'); goTo('notices');
             } catch (e) { box.querySelector('#edErr').textContent = SOP.friendlyError(e); return false; }
+          },
+        },
+      ],
+    });
+  }
+
+  /* ══ 스케줄 관리 (전교 · 전학년 · 전반) ═══════════════════════════════
+     · admin 은 언제나 전 학급(1-1 … 3-12)과 전교(all) 일정을 조회·추가·수정·삭제한다.
+     · 부관리자·학생회는 「권한 관리 → 스케줄 관리(schedules)」 가 켜졌을 때만 같다.
+     · 저장 위치는 학생 포털과 같다 — /schedules/{학년-반}/{키}, 전교는 /schedules/all.
+     규칙(database.rules.json)도 같은 키를 보므로, 화면에서 먼저 막고 규칙이 최종 거부한다. */
+  const SCHED_ALL = (C.SCHEDULE_ALL_KEY || 'all');
+  const SCHED_SCOPE_MODES = ['school', 'class', 'all'];
+  const schedUI = { mode: 'school', grade: 1, classNum: 1, ready: false };
+
+  function schedKeysForUI() {
+    if (schedUI.mode === 'school') return [SCHED_ALL];
+    if (schedUI.mode === 'all') return C.scheduleClassKeys();
+    return [schedUI.grade + '-' + schedUI.classNum];
+  }
+  function schedTargetKey() {
+    if (schedUI.mode === 'all') return null;
+    return schedKeysForUI()[0];
+  }
+  function schedClassSelectOptions(values, selected) {
+    return values.map((v) => `<option value="${v}"${String(v) === String(selected) ? ' selected' : ''}>${v}반</option>`).join('');
+  }
+  function schedRowHtml(classKey, s) {
+    const path = '/schedules/' + classKey + '/' + s.key;
+    const canManage = C.canManageSchedules();
+    const when = s.date ? s.date.slice(5).replace('-', '.') : '날짜 미정';
+    return `<div class="list-item ${s.deleted ? 'is-deleted' : ''}" data-sched-path="${U.escAttr(path)}">
+      <span class="badge" style="min-width:52px;justify-content:center">${U.esc(when)}</span>
+      <div class="grow" style="min-width:0">
+        <div class="row" style="gap:7px;flex-wrap:wrap;align-items:center">
+          <span class="title">${U.esc(s.title || '')}</span>
+          ${C.isSchoolWideKey(classKey) ? '<span class="badge badge-accent">전교</span>' : ''}
+          ${s.deleted ? '<span class="badge badge-danger">삭제됨</span>' : ''}
+          ${C.roleBadge(s.authorRole || 'user')}
+        </div>
+        <div class="meta">
+          ${s.time ? `<span>🕒 ${U.esc(s.time)}</span>` : ''}
+          ${s.place ? `<span>📍 ${U.esc(s.place)}</span>` : ''}
+          <span>${U.esc(s.authorName || '')}</span>
+          ${s.editedAt ? `<span>· 수정 ${U.esc(U.fmtDateTime(s.editedAt))}</span>` : ''}
+        </div>
+        ${s.body ? `<div class="body">${U.esc(s.body)}</div>` : ''}
+      </div>
+      ${canManage ? `<div class="item-actions">
+        <button class="btn btn-sm btn-ghost" type="button" data-sched-edit="${U.escAttr(path)}">수정</button>
+        ${s.deleted
+          ? `<button class="btn btn-sm btn-ghost" type="button" data-sched-restore="${U.escAttr(path)}">복구</button>`
+          : `<button class="btn btn-sm btn-danger" type="button" data-sched-del="${U.escAttr(path)}">삭제</button>`}
+      </div>` : ''}
+    </div>`;
+  }
+
+  async function renderSchedules(host) {
+    const canManage = C.canManageSchedules();
+    const info = C.myStudentInfo();
+    if (!schedUI.ready) {
+      schedUI.ready = true;
+      if (info && info.grade && info.classNum) { schedUI.grade = info.grade; schedUI.classNum = info.classNum; schedUI.mode = 'class'; }
+    }
+    const keys = schedKeysForUI();
+    let data = {};
+    let loadErr = '';
+    try {
+      if (schedUI.mode === 'all') {
+        /* 루트 한 번 읽기(규칙 게시 후). 게시 전이거나 거부되면 학급별로 나눠 읽는다. */
+        try {
+          data = (await store.db.get('/schedules')) || {};
+        } catch (rootErr) {
+          const pairs = await Promise.all(keys.map(async (k) => {
+            try { return [k, (await store.db.get('/schedules/' + k)) || {}]; }
+            catch (e) { return [k, {}]; }
+          }));
+          data = {};
+          pairs.forEach(([k, v]) => { data[k] = v; });
+        }
+      } else {
+        const one = (await store.db.get('/schedules/' + keys[0])) || {};
+        data = {};
+        data[keys[0]] = one;
+      }
+    } catch (e) {
+      loadErr = SOP.friendlyError(e);
+      data = {};
+    }
+
+    const lists = {};
+    let total = 0;
+    keys.forEach((k) => {
+      const bucket = data[k] || {};
+      const list = Object.keys(bucket).map((sid) => ({ key: sid, ...bucket[sid] }))
+        .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')) || (a.createdAt || 0) - (b.createdAt || 0));
+      lists[k] = list;
+      total += list.length;
+    });
+
+    const modeOptions = [
+      ['school', '전교 (학교 전체)'],
+      ['class', '학년 · 반'],
+      ['all', '전 학년 · 전 반 (전체 보기)'],
+    ].map(([v, label]) => `<option value="${v}"${schedUI.mode === v ? ' selected' : ''}>${label}</option>`).join('');
+    const scopeLabel = schedUI.mode === 'school' ? '전교' : (schedUI.mode === 'all' ? '전 학년 · 전 반' : C.scheduleScopeLabel(keys[0]));
+
+    const listCards = keys.filter((k) => lists[k].length || schedUI.mode !== 'all').map((k) => `
+      <div class="admin-card">
+        <h3>${U.esc(C.scheduleScopeLabel(k))} <span class="badge">${lists[k].length}</span></h3>
+        <div class="list" style="gap:8px">
+          ${lists[k].length ? lists[k].map((s) => schedRowHtml(k, s)).join('')
+            : '<p class="hint">등록된 일정이 없습니다.</p>'}
+        </div>
+      </div>`).join('');
+
+    host.innerHTML = panelHead('스케줄 관리',
+      '전교 · 전 학년 · 전 반 일정을 조회하고 추가·수정·삭제합니다. 저장한 내용은 학생 포털의 스케줄 탭과 홈 3일 일정에 바로 보입니다.') + `
+      <div class="admin-card">
+        <h3>범위 <span class="badge badge-lav">${U.esc(scopeLabel)}</span> <span class="badge">${total}건</span></h3>
+        <div class="form-grid two">
+          <div class="field"><label>범위</label><select class="select" id="scMode">${modeOptions}</select></div>
+          <div class="field" id="scClassField"><label>학년 · 반</label>
+            <div class="row" style="gap:8px">
+              <select class="select" id="scGrade" ${schedUI.mode === 'class' ? '' : 'disabled'}>${C.SCHEDULE_GRADES.map((g) => `<option value="${g}"${String(g) === String(schedUI.grade) ? ' selected' : ''}>${g}학년</option>`).join('')}</select>
+              <select class="select" id="scClassNum" ${schedUI.mode === 'class' ? '' : 'disabled'}>${schedClassSelectOptions(C.SCHEDULE_CLASSES, schedUI.classNum)}</select>
+            </div>
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" type="button" id="scAddBtn" ${canManage ? '' : 'disabled'}>＋ 일정 추가</button>
+          <button class="btn btn-ghost btn-sm" type="button" id="scReload">새로고침</button>
+          <span class="hint">${canManage
+            ? (C.isAdmin() ? '관리자는 모든 범위에서 추가·수정·삭제할 수 있습니다.' : '권한 관리에서 켜진 스케줄 관리 권한으로 편집합니다.')
+            : '조회 전용입니다. 편집은 관리자 또는 권한을 받은 역할만 가능합니다.'}</span>
+        </div>
+      </div>
+      ${loadErr ? `<div class="admin-card"><p class="hint">⚠️ ${U.esc(loadErr)}</p></div>` : ''}
+      ${listCards || '<div class="admin-card"><p class="hint">표시할 일정이 없습니다.</p></div>'}`;
+
+    const applyScope = () => { renderSchedules(host); };
+    $('#scMode').onchange = (e) => { schedUI.mode = SCHED_SCOPE_MODES.indexOf(e.target.value) >= 0 ? e.target.value : 'school'; applyScope(); };
+    $('#scGrade').onchange = (e) => { schedUI.grade = Number(e.target.value) || 1; applyScope(); };
+    $('#scClassNum').onchange = (e) => { schedUI.classNum = Number(e.target.value) || 1; applyScope(); };
+    $('#scReload').onclick = () => { renderSchedules(host); };
+    $('#scAddBtn').onclick = () => openScheduleEditor({ classKey: schedTargetKey() });
+
+    const findRecord = (path) => {
+      const m = /^\/schedules\/([^/]+)\/([^/]+)$/.exec(path || '');
+      if (!m) return null;
+      const list = lists[m[1]] || [];
+      const rec = list.find((s) => s.key === m[2]);
+      return rec ? { classKey: m[1], record: rec, path } : null;
+    };
+    $$('[data-sched-edit]', host).forEach((btn) => {
+      btn.onclick = () => {
+        const hit = findRecord(btn.dataset.schedEdit);
+        if (hit) openScheduleEditor({ classKey: hit.classKey, record: hit.record });
+      };
+    });
+    $$('[data-sched-del]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const hit = findRecord(btn.dataset.schedDel);
+        if (!hit) return;
+        const ok = await U.confirmDialog({
+          title: '일정을 삭제할까요?',
+          message: `${U.esc(C.scheduleScopeLabel(hit.classKey))} · ${U.esc(hit.record.title || '')}<br/>삭제해도 「복구」로 되살릴 수 있습니다.`,
+          confirmText: '삭제', danger: true,
+        });
+        if (!ok) return;
+        btn.disabled = true;
+        try {
+          await C.mod.softDeleteSchedule('/schedules/' + hit.classKey + '/' + hit.record.key, hit.record);
+          U.toast('일정을 삭제했습니다.', 'ok');
+          renderSchedules(host);
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+    $$('[data-sched-restore]', host).forEach((btn) => {
+      btn.onclick = async () => {
+        const hit = findRecord(btn.dataset.schedRestore);
+        if (!hit) return;
+        btn.disabled = true;
+        try {
+          await C.mod.restoreSchedule('/schedules/' + hit.classKey + '/' + hit.record.key, hit.record);
+          U.toast('일정을 복구했습니다.', 'ok');
+          renderSchedules(host);
+        } catch (e) { btn.disabled = false; U.toast(SOP.friendlyError(e)); }
+      };
+    });
+  }
+
+  /* 일정 추가/수정 — 학생 포털의 일정 폼과 같은 필드(제목·날짜·시간·장소·내용).
+     빈 선택 항목은 쓰지 않고(수정 시에는 지운다), 수정 기록(editedAt/editedBy)을 남긴다. */
+  function openScheduleEditor(opts) {
+    const o = opts || {};
+    const rec = o.record || null;
+    const isEdit = !!rec;
+    const fixedKey = o.classKey || SCHED_ALL;
+    const targetOptions = C.scheduleClassKeys()
+      .map((k) => `<option value="${U.escAttr(k)}"${k === fixedKey ? ' selected' : ''}>${U.esc(C.scheduleScopeLabel(k))}</option>`).join('');
+    const targetField = isEdit
+      ? `<div class="field"><label>범위</label><input class="input" value="${U.escAttr(C.scheduleScopeLabel(fixedKey))}" disabled /></div>`
+      : `<div class="field"><label>범위 *</label><select class="select" id="scEdKey">${targetOptions}</select></div>`;
+    U.modal({
+      title: isEdit ? '일정 수정' : '일정 추가',
+      body: `<div class="form-grid">
+        ${targetField}
+        <div class="field"><label>제목 *</label><input class="input" id="scEdTitle" maxlength="60" value="${U.escAttr(rec ? rec.title || '' : '')}" placeholder="예: 기말고사 대비 수학 스터디" /></div>
+        <div class="form-grid two">
+          <div class="field"><label>날짜 *</label><input class="input" id="scEdDate" type="date" value="${U.escAttr(rec ? rec.date || '' : U.todayKey())}" /></div>
+          <div class="field"><label>시간</label><input class="input" id="scEdTime" maxlength="20" value="${U.escAttr(rec ? rec.time || '' : '')}" placeholder="예: 방과 후 16:00" /></div>
+        </div>
+        <div class="field"><label>장소</label><input class="input" id="scEdPlace" maxlength="40" value="${U.escAttr(rec ? rec.place || '' : '')}" placeholder="예: 2층 도서관" /></div>
+        <div class="field"><label>내용</label><textarea class="textarea" id="scEdBody" maxlength="600" placeholder="준비물이나 안내 사항">${U.esc(rec ? rec.body || '' : '')}</textarea></div>
+        <p class="form-error" id="scEdErr"></p>
+      </div>`,
+      actions: [
+        { label: '취소', className: 'btn-ghost' },
+        {
+          label: isEdit ? '저장' : '추가', className: 'btn-primary', close: false,
+          onClick: async (box, close) => {
+            const title = box.querySelector('#scEdTitle').value.trim();
+            const date = box.querySelector('#scEdDate').value;
+            const err = box.querySelector('#scEdErr');
+            const timeV = box.querySelector('#scEdTime').value.trim();
+            const placeV = box.querySelector('#scEdPlace').value.trim();
+            const bodyV = box.querySelector('#scEdBody').value.trim();
+            const keySelect = box.querySelector('#scEdKey');
+            const classKey = isEdit ? fixedKey : (keySelect ? keySelect.value : fixedKey);
+            if (!title) { err.textContent = '제목을 입력해 주세요.'; return false; }
+            if (!date) { err.textContent = '날짜를 선택해 주세요.'; return false; }
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { err.textContent = '날짜 형식이 올바르지 않습니다.'; return false; }
+            try {
+              if (!isEdit) {
+                const add = {
+                  title, date,
+                  authorUid: S().user.uid, authorName: S().profile.name || '관리자', authorRole: S().role,
+                  createdAt: Date.now(), deleted: false,
+                };
+                if (timeV) add.time = timeV;
+                if (placeV) add.place = placeV;
+                if (bodyV) add.body = bodyV;
+                await store.db.push('/schedules/' + classKey, add);
+                close();
+                U.toast(`${C.scheduleScopeLabel(classKey)} 일정을 추가했습니다.`, 'ok');
+                goTo('schedules');
+                return;
+              }
+              const patch = {
+                title, date,
+                time: timeV || null, place: placeV || null, body: bodyV || null,
+                editedAt: Date.now(), editedBy: S().user.uid,
+              };
+              await store.db.update('/schedules/' + classKey + '/' + rec.key, patch);
+              close();
+              U.toast('일정을 수정했습니다.', 'ok');
+              goTo('schedules');
+            } catch (e) { err.textContent = SOP.friendlyError(e); return false; }
           },
         },
       ],
@@ -895,48 +1160,53 @@
 
   }
 
-  /* ══ approval permissions (admin only) ══════════════════════════════ */
-  async function renderApprovalSettings(host) {
-    await C.loadSettings();
-    const roles = C.approvalToggles();
-    const row = (role, label, desc, checked, fixed) => `
-      <div class="row-item">
+  /* ══ 가입 승인 권한 — 「권한 관리」 안의 카드 (2026-12-14 통합) ════════
+     예전 독립 탭 「승인 권한 관리」 의 내용을 그대로 옮겼다. 저장 위치도 그대로
+     (/settings/signupApproval/roles/{역할}) 라서 규칙·기존 화면과 호환된다.
+     역할별 토글은 권한 표의 다른 행과 같은 data-cap 핸들러를 쓴다(approvals_status). */
+  function approvalCardHtml() {
+    const cap = capList().find((c) => c.key === 'approvals_status');
+    const auto = C.autoApproveOn();
+    const roleRow = (role, label, desc) => {
+      const on = cap ? capValue(cap, role) === true : false;
+      return `<div class="row-item">
         <span class="avatar role-${role}">${U.esc(U.initials(label))}</span>
         <div class="grow"><div style="font-weight:700;font-size:13.6px">${U.esc(label)} 승인 권한</div>
           <div class="sub">${U.esc(desc)}</div></div>
-        <label class="switch" title="${fixed ? '관리자는 항상 승인할 수 있습니다.' : ''}">
-          <input type="checkbox" data-approval-toggle="${role}" aria-label="${U.escAttr(label)} 승인 권한" ${checked ? 'checked' : ''} ${fixed ? 'disabled' : ''} />
+        <label class="switch" aria-label="${U.escAttr(label)} 승인 권한">
+          <input type="checkbox" data-cap="approvals_status:${role}" aria-label="${U.escAttr(label)} 승인 권한" ${on ? 'checked' : ''} />
           <span></span>
         </label>
       </div>`;
-
-    host.innerHTML = panelHead('승인 권한 관리', '역할별로 회원가입 승인 권한을 켜고 끕니다. 끄면 그 역할은 승인 탭이 사라지고, 규칙에서도 승인 쓰기가 거부됩니다.') + `
-      <div class="admin-card">
-        <div class="list" style="gap:8px">
-          ${row('admin', '관리자', '항상 승인할 수 있습니다. 끌 수 없습니다.', true, true)}
-          ${row('subadmin', '부관리자', '켜면 부관리자도 가입 신청을 승인·거절할 수 있습니다.', roles.subadmin === true, false)}
-          ${row('studentcouncil', '학생회', '켜면 학생회도 가입 신청을 승인·거절할 수 있습니다.', roles.studentcouncil === true, false)}
+    };
+    return `<div class="admin-card" id="approvalPermCard">
+      <h3>회원가입 승인 <span class="badge badge-accent">권한 관리</span></h3>
+      <p class="hint" style="margin-bottom:10px">역할별로 가입 신청을 승인·거절할 수 있는지 정합니다. 끄면 그 역할은 「회원가입 승인」 탭이 사라지고, 규칙에서도 승인 쓰기가 거부됩니다.</p>
+      <div class="list" style="gap:8px">
+        <div class="row-item">
+          <span class="avatar role-admin">${U.esc(U.initials('관리자'))}</span>
+          <div class="grow"><div style="font-weight:700;font-size:13.6px">관리자 승인 권한</div>
+            <div class="sub">항상 승인할 수 있습니다. 끌 수 없습니다.</div></div>
+          <span class="badge badge-accent">✔ 항상</span>
         </div>
-        <p class="hint" style="margin-top:12px">
-          · <strong>관리자(admin)는 항상 승인</strong>할 수 있습니다.<br/>
-          · 역할 자체(누가 부관리자·학생회인지)는 <strong>Firebase Console에서만</strong> 바꿀 수 있습니다. 여기서는 승인 권한만 켜고 끕니다.<br/>
-          · 토글을 끄면 이미 열려 있는 화면에서도 다음 새로고침부터 승인 탭이 사라집니다.
-        </p>
-      </div>`;
-
-    $$('[data-approval-toggle]', host).forEach((input) => {
-      input.onchange = async () => {
-        const role = input.dataset.approvalToggle;
-        const next = input.checked;
-        try {
-          await store.db.set('/settings/signupApproval/roles/' + role, next);
-          await C.loadSettings();
-          buildNav();
-          U.toast(next ? `${U.roleLabel(role)} 승인 권한을 켰습니다.` : `${U.roleLabel(role)} 승인 권한을 껐습니다.`, 'ok');
-          renderApprovalSettings(host);
-        } catch (e) { input.checked = !next; U.toast(SOP.friendlyError(e)); }
-      };
-    });
+        ${roleRow('subadmin', '부관리자', '켜면 부관리자도 가입 신청을 승인·거절할 수 있습니다.')}
+        ${roleRow('studentcouncil', '학생회', '켜면 학생회도 가입 신청을 승인·거절할 수 있습니다.')}
+      </div>
+      <div class="row-item" style="margin-top:10px">
+        <span style="font-size:17px">⚡</span>
+        <div class="grow"><div style="font-weight:700;font-size:13.6px">자동 승인</div>
+          <div class="sub">켜 두면 새로 가입한 학생이 승인 절차 없이 바로 들어옵니다. (관리자 전용 · ${auto ? '현재 켜짐' : '현재 꺼짐'})</div></div>
+        <label class="switch" title="관리자만 바꿀 수 있습니다.">
+          <input type="checkbox" data-auto-approve aria-label="자동 승인" ${auto ? 'checked' : ''} />
+          <span></span>
+        </label>
+      </div>
+      <p class="hint" style="margin-top:12px">
+        · <strong>관리자(admin)는 항상 승인</strong>할 수 있습니다.<br/>
+        · 역할 자체(누가 부관리자·학생회인지)는 <strong>Firebase Console에서만</strong> 바꿀 수 있습니다. 여기서는 승인 권한만 켜고 끕니다.<br/>
+        · 토글을 끄면 이미 열려 있는 화면에서도 다음 새로고침부터 승인 탭이 사라집니다.
+      </p>
+    </div>`;
   }
 
   /* ══ 관리자 권한 관리 (중앙 설정 · 실시간) ═════════════════════════════
@@ -954,7 +1224,7 @@
 
   /* 관리자 전용 — 토글을 만들지 않고 — 로 표시한다. 규칙도 admin 만 허용한다. */
   const FIXED_CAPS = [
-    { key: 'perm_settings', group: 'fixed', label: '권한 설정', desc: '승인 권한 관리 · 관리자 권한 관리 화면 자체' },
+    { key: 'perm_settings', group: 'fixed', label: '권한 설정', desc: '권한 관리 · 가입 승인 카드 화면 자체' },
     { key: 'access_logs', group: 'fixed', label: '접속 기록 조회', desc: 'IP·방문 로그 (/access) — 규칙에서 admin 전용' },
     { key: 'access_restrict', group: 'fixed', label: '학급·학년 이용 제한', desc: '반·학년 전체 차단 (/restrictions)' },
     { key: 'accounts_list', group: 'fixed', label: '계정 조회·설정', desc: '전체 계정 목록 · 학교 이름/링크 설정 — admin 전용' },
@@ -966,6 +1236,7 @@
 
   /* 학생회에게는 토글 자체를 만들지 않는 탭 (관리·민감). 규칙도 studentcouncil:true 를 거부한다. */
   const VIEW_CAP_RISK = {
+    schedules: '켜면 그 역할이 전교·전 학년·전 반 스케줄을 추가·수정·삭제할 수 있습니다.',
     messages: '켜면 그 역할이 전체 쪽지를 보내고 보낸 쪽지 목록을 볼 수 있습니다.',
     accounts: '켜면 전체 학생의 이름·학번·이메일 목록을 볼 수 있습니다. (지금은 admin 전용)',
     screentime: '켜면 그 역할이 전체 이용 한도·기간 제한을 바꿀 수 있습니다.',
@@ -1069,7 +1340,8 @@
 
   function capGroupCard(groupKey) {
     const g = CAP_GROUPS.find((x) => x.key === groupKey);
-    const rows = capList().filter((c) => c.group === groupKey);
+    /* 가입 승인(approvals_status) 은 「회원가입 승인」 카드에서 따로 보여 준다 — 같은 토글이 두 번 나오지 않게. */
+    const rows = capList().filter((c) => c.group === groupKey && c.key !== 'approvals_status');
     const headers = ['권한', '관리자', '부관리자', '학생회'];
     return `<div class="admin-card">
       <h3>${U.esc(g.label)} <span class="badge">${rows.length}</span></h3>
@@ -1093,17 +1365,37 @@
   async function renderTabAccess(host) {
     await C.loadSettings().catch(() => {});
     await C.ontalk.loadSettings().catch(() => {});
-    host.innerHTML = panelHead('관리자 권한 관리',
-      '역할별로 콘솔 탭과 동작 권한을 한 곳에서 정합니다. 모든 권한은 기본이 꺼짐이고, 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') +
-      capGroupCard('view') + capGroupCard('action') + capGroupCard('fixed') + `
+    host.innerHTML = panelHead('권한 관리',
+      '역할별로 가입 승인·콘솔 탭·동작 권한을 한 곳에서 정합니다. 모든 권한은 기본이 꺼짐이고, 바뀐 내용은 접속 중인 화면에 새로고침 없이 적용됩니다.') +
+      approvalCardHtml() + capGroupCard('view') + capGroupCard('action') + capGroupCard('fixed') + `
       <div class="admin-card">
         <p class="hint">
           · <strong>관리자(admin)는 항상 가능</strong>하고, 어떤 역할도 관리자를 막을 수 없습니다. (<span class="badge badge-accent">✔ 항상</span>)<br/>
           · <strong>기본값은 모두 꺼짐(OFF)</strong>입니다. 토글을 직접 켠 권한만 적용되고, ↺ 를 누르면 꺼짐으로 돌아갑니다.<br/>
           · <strong>—</strong> 는 그 역할에 열 수 없는 권한입니다. 토글을 만들지 않고, 규칙도 <code>studentcouncil: true</code> 같은 쓰기를 거부합니다.<br/>
-          · 탭을 꺼도 그 안의 <strong>동작 권한</strong>은 따로입니다(예: 공지 탭은 보되 작성은 못 하게).
+          · 탭을 꺼도 그 안의 <strong>동작 권한</strong>은 따로입니다(예: 공지 탭은 보되 작성은 못 하게).<br/>
+          · <strong>스케줄 관리</strong>를 켠 역할은 콘솔에서 전교·전 학년·전 반 일정을 <strong>조회하고 추가·수정·삭제</strong>할 수 있습니다.
         </p>
       </div>`;
+
+    const autoInput = $('[data-auto-approve]', host);
+    if (autoInput) {
+      autoInput.onchange = async () => {
+        const next = autoInput.checked;
+        autoInput.disabled = true;
+        try {
+          await C.setAutoApprove(next);
+          await C.loadSettings();
+          buildNav();
+          U.toast(next ? '자동 승인을 켰습니다. 새 가입은 승인 없이 바로 이용합니다.' : '자동 승인을 껐습니다. 이제 관리자 승인 후 이용합니다.', 'ok');
+          await renderTabAccess(host);
+        } catch (e) {
+          autoInput.checked = !next;
+          autoInput.disabled = false;
+          U.toast(SOP.friendlyError(e));
+        }
+      };
+    }
 
     $$('[data-cap]', host).forEach((input) => {
       input.onchange = async () => {
